@@ -236,15 +236,24 @@ cut out (the medallion becomes an "Í" monogram ring), the headphone spiral
 becomes a speaker-driver motif, and the shield caption reads `ÍRIS`.
 
 Every interaction state shows her from a different angle — full figure while
-idle, a head close-up while listening, a tilted figure while thinking, face and
-collar while speaking — and a glow effect is anchored to the drawing (rings
-around the headphone ear cup while listening, a speech ring at the mouth while
-speaking). Poses are crops/rotations of the same master art, so no extra art
-files are needed. Animation ticks are quantised (0.22–0.45 s): idle ~14 KiB/s,
-thinking ~11 KiB/s, listening ~59 KiB/s, speaking ~52 KiB/s; a pose change is
-one partial redraw (~190 KiB, ~1.5 s). `monitor.py` remains the only writer on
-the serial port: it listens on a Unix socket (`TURZX_SOCKET`, mode `0666`, so no
-root is needed to talk to it) and swaps which renderer feeds the frame loop.
+idle, a head close-up facing the text while listening, the same close-up
+mirrored and tilted away while thinking, head-and-collar while speaking (whole
+head in frame, no cropped crown) — and a glow effect is anchored to the drawing
+(rings around the headphone ear cup while listening, a speech ring at the mouth
+while speaking). Poses are crops/mirror/rotations of the same master art, so no
+extra art files are needed.
+
+On top of the poses there is expression animation applied to the master art
+before posing: the visible eye is squashed for blinking (open → half → closed,
+every ~3–4.6 s depending on state; thinking keeps half-lidded eyes) and the
+closed mouth line is swapped for a white open-mouth outline in four sizes
+driven by the speech level while talking. Because only the eye or mouth region
+changes, a blink or a mouth frame is 1–3 KiB on the wire. Animation ticks are
+quantised (0.12 s expression, 0.22–0.45 s glow/bars): idle ~16 KiB/s, thinking
+~11 KiB/s, speaking ~50 KiB/s; a pose change is one partial redraw (~190 KiB,
+~1.5 s). `monitor.py` remains the only writer on the serial port: it listens on
+a Unix socket (`TURZX_SOCKET`, mode `0666`, so no root is needed to talk to it)
+and swaps which renderer feeds the frame loop.
 
 ```bash
 turzx-char status                 # {"mode": "dashboard", ...}

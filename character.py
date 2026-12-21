@@ -6,15 +6,16 @@ from the black-on-white emblem source by assets/make_mascot.py.  She sits on
 the left of the 480x320 landscape frame; the right column carries her name, the
 status label, the wrapped subtitle, a waveform driven by `level` and a hint.
 
-Each interaction state shows her from a different angle by cropping/rotating
-the master art (head close-up while listening, tilted full figure while
-thinking, face-and-chest while speaking), with a glow effect anchored to a
-feature of the drawing (headphone ear cup / mouth).
-
-Animation is quantised on purpose: the USB link is ~120 KB/s and the frame loop
-sends only changed rectangles, so glow rings tick every 0.25-0.45 s and the
-waveform every 0.22 s.  Between ticks frames are identical and cost zero bytes.
-A pose change redraws the whole left panel once (~145 KiB, ~1.2 s).
+Poses (one per interaction state) come from the same master art:
+  idle       full figure, facing right
+  listening  head close-up (leaning toward the text)
+  thinking   head close-up, mirrored + tilted back (she looks away)
+  speaking   head + collar close-up
+Expression animation is applied to the master before posing: the visible eye
+is squashed (half / closed) for blinks and the mouth line is replaced by a
+white open-mouth outline whose size follows `level` while speaking.  A blink or
+mouth change only dirties the few pixels of that feature, so the animation is
+cheap on the ~120 KB/s USB link; only a state (pose) change redraws the art.
 """
 
 import math
@@ -39,6 +40,7 @@ COL_CX = (COL_X0 + COL_X1) // 2
 
 GLOW_STEP = {"idle": 0.45, "speaking": 0.30, "listening": 0.30, "thinking": 0.25}
 BAR_STEP = 0.22
+EXPR_STEP = 0.12          # blink / mouth clock
 
 STATES = ("idle", "listening", "thinking", "speaking")
 
@@ -59,18 +61,24 @@ LABEL_CS = {
 }
 
 # Anchors in master-asset pixels (474x600).
-ANCHOR_EAR = (181.5, 176.0)    # headphone ear cup centre
-ANCHOR_MOUTH = (305.0, 250.0)  # her mouth
+ANCHOR_EAR = (181.5, 176.0)     # headphone ear cup centre
+ANCHOR_MOUTH = (301.0, 246.0)   # her mouth
 
-# Per-state pose: optional crop box (master pixels), rotation (deg, PIL CCW),
-# target size on the panel (fits both limits), and which anchor the glow
-# effect follows.  Crops avoid the digit columns and the shield caption so no
-# text is ever sliced by the frame edge.
+# Face features in master-asset pixels (measured on a 4x zoomed crop).
+EYE_BOX = (259, 170, 297, 202)      # the visible eye incl. lashes
+MOUTH_BOX = (289, 236, 314, 252)    # closed mouth line
+MOUTH_CENTER = (301, 245)
+BLINK_SQUASH = {"half": 0.58, "closed": 0.16}
+BLINK_CYCLE = {"idle": 3.6, "listening": 4.6, "thinking": 2.8, "speaking": 3.0}
+
+# Per-state pose: optional crop box (master pixels), horizontal mirror,
+# rotation (deg, PIL CCW), panel size limits and the glow anchor.  Crops keep
+# the whole head inside the frame and avoid the digit columns / shield text.
 POSES = {
-    "idle":      dict(box=None,                 rot=0.0,  max_h=300, max_w=236, anchor=ANCHOR_EAR),
-    "listening": dict(box=(130, 25, 340, 300),  rot=5.0,  max_h=300, max_w=236, anchor=ANCHOR_EAR),
-    "thinking":  dict(box=None,                 rot=-8.0, max_h=282, max_w=236, anchor=ANCHOR_EAR),
-    "speaking":  dict(box=(160, 60, 352, 350),  rot=-3.0, max_h=300, max_w=236, anchor=ANCHOR_MOUTH),
+    "idle":      dict(box=None,                flip=False, rot=0.0,  max_h=300, max_w=236, anchor=ANCHOR_EAR),
+    "listening": dict(box=(118, 28, 348, 315), flip=False, rot=4.0,  max_h=300, max_w=236, anchor=ANCHOR_EAR),
+    "thinking":  dict(box=(118, 28, 348, 315), flip=True,  rot=-7.0, max_h=286, max_w=236, anchor=ANCHOR_EAR),
+    "speaking":  dict(box=(118, 28, 348, 342), flip=False, rot=-2.0, max_h=300, max_w=236, anchor=ANCHOR_MOUTH),
 }
 
 FONT_CANDIDATES = (
@@ -115,6 +123,7 @@ class CharacterRenderer:
         self._font_hint = _load_font(10)
         self._bg = self._make_background()
         self._master = Image.open(ASSET_PATH).convert("RGBA")
+        self._variants = {}
         self._poses = {}
         self._glow_r = 46
         self._frame_cache = {}
@@ -131,19 +140,55 @@ class CharacterRenderer:
                 px[x, y] = row_color
         return img
 
-    def _pose(self, state):
+    def _variant(self, eye, mouth):
+        """Master art with the expression applied (cached)."""
+        key = (eye, mouth)
+        img = self._variants.get(key)
+        if img is not None:
+            return img
+        img = self._master.copy()
+
+        if eye != "open":
+            x0, y0, x1, y1 = EYE_BOX
+            patch = img.crop((x0, y0, x1, y1))
+            img.paste(Image.new("RGBA", patch.size, (0, 0, 0, 0)), (x0, y0))
+            ph = max(2, int(round(patch.height * BLINK_SQUASH[eye])))
+            small = patch.resize((patch.width, ph), _resample("LANCZOS", 1))
+            cy = (y0 + y1) // 2
+            img.paste(small, (x0, cy - ph // 2), small)
+
+        if mouth > 0:
+            x0, y0, x1, y1 = MOUTH_BOX
+            img.paste(Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 0)), (x0, y0))
+            d = ImageDraw.Draw(img)
+            cx, cy = MOUTH_CENTER
+            hw = 5.5 + mouth * 1.2
+            hh = 1.0 + mouth * 2.2
+            d.ellipse([cx - hw, cy - hh, cx + hw, cy + hh],
+                      outline=(255, 255, 255, 255), width=2)
+
+        if len(self._variants) > 12:
+            self._variants.pop(next(iter(self._variants)))
+        self._variants[key] = img
+        return img
+
+    def _pose(self, state, eye="open", mouth=0):
         """Build (or fetch) the posed sprite and its glow centre in frame px."""
-        cached = self._poses.get(state)
+        key = (state, eye, mouth)
+        cached = self._poses.get(key)
         if cached is not None:
             return cached
         spec = POSES[state]
-        img = self._master
+        img = self._variant(eye, mouth)
         ax, ay = spec["anchor"]
         if spec["box"]:
             bx0, by0, bx1, by1 = spec["box"]
             img = img.crop((bx0, by0, bx1, by1))
             ax -= bx0
             ay -= by0
+        if spec["flip"]:
+            img = img.transpose(Image.FLIP_LEFT_RIGHT)
+            ax = img.width - ax
         ang = spec["rot"]
         if ang:
             w, h = img.size
@@ -163,8 +208,31 @@ class CharacterRenderer:
         px0 = AREA_CX - nw // 2
         py0 = AREA_CY - nh // 2
         result = (img, px0, py0, (int(round(px0 + ax)), int(round(py0 + ay))))
-        self._poses[state] = result
+        if len(self._poses) > 20:
+            self._poses.pop(next(iter(self._poses)))
+        self._poses[key] = result
         return result
+
+    @staticmethod
+    def _expression(state, t, level_q):
+        """Eye + mouth variant for this moment (quantised clock)."""
+        te = int(t / EXPR_STEP) * EXPR_STEP
+        cycle = BLINK_CYCLE[state]
+        phase = te % cycle
+        if state == "thinking":
+            eye = "half"
+            if phase > cycle - 0.24:
+                eye = "closed"
+        elif phase > cycle - 0.24:
+            eye = "closed"
+        elif phase > cycle - 0.36:
+            eye = "half"
+        else:
+            eye = "open"
+        mouth = 0
+        if state == "speaking" and level_q >= 24:
+            mouth = 1 if level_q < 96 else (2 if level_q < 168 else 3)
+        return eye, mouth
 
     # --------------------------------------------------------------- drawing
     @staticmethod
@@ -253,7 +321,7 @@ class CharacterRenderer:
         """Build one 480x320 frame.
 
         state : idle | listening | thinking | speaking
-        level : 0..255 audio amplitude (waveform/VU / speech ring)
+        level : 0..255 audio amplitude (waveform/VU / mouth / speech ring)
         text  : subtitle text
         t     : seconds since character mode started (drives animation)
         """
@@ -266,13 +334,14 @@ class CharacterRenderer:
         qg = int(t / gstep)
         qb = int(t / BAR_STEP)
         lq = (level // 24) * 24 if state in ("speaking", "listening") else 0
-        key = (state, lq, text, qg, qb)
+        eye, mouth = self._expression(state, t, lq)
+        key = (state, eye, mouth, lq, text, qg, qb)
         cached = self._frame_cache.get(key)
         if cached is not None:
             return cached
 
         img = self._bg.copy()
-        sprite, px0, py0, glow_at = self._pose(state)
+        sprite, px0, py0, glow_at = self._pose(state, eye, mouth)
         img.paste(sprite, (px0, py0), sprite)
         self._draw_glow(img, state, glow_at, qg * gstep, lq)
 
@@ -321,7 +390,7 @@ if __name__ == "__main__":
         ("idle", 0, "", 0.5),
         ("listening", 120, "", 0.6),
         ("thinking", 0, "", 1.1),
-        ("speaking", 190, "Ahoj, jsem Íris a bydlím v displeji.", 0.4),
+        ("speaking", 200, "Ahoj, jsem Íris a bydlím v displeji.", 0.4),
         ("speaking", 60, "Jak ti můžu pomoct?", 1.0),
     ]
     for i, (st, lv, tx, t) in enumerate(samples):
