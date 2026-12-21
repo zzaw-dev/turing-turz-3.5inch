@@ -9,6 +9,9 @@ import sys
 import os
 import time
 import math
+import json
+import socket
+import threading
 import subprocess
 import struct
 import re
@@ -27,6 +30,13 @@ except Exception:  # fall back to the pure-python converter
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("turing-display")
+
+# Second renderer: the little speaking character.  Missing file = dashboard only.
+try:
+    from character import CharacterRenderer
+except Exception as _char_err:  # pragma: no cover
+    CharacterRenderer = None
+    log.warning(f"character.py not available ({_char_err}); dashboard only")
 
 CMD_RESET = 101
 CMD_CLEAR = 102
@@ -599,6 +609,131 @@ def dirty_rects(prev: Image.Image, cur: Image.Image, cell: int = 16, max_ratio: 
     return rects
 
 
+CONTROL_SOCKET = os.environ.get("TURZX_SOCKET", "/run/turzx.sock")
+CHARACTER_INTERVAL = float(os.environ.get("TURZX_CHAR_INTERVAL", "0.08"))
+CHARACTER_STATES = ("idle", "listening", "thinking", "speaking")
+
+
+class PanelControl:
+    """Shared mode switch between the render loop and the control socket.
+
+    monitor.py stays the only writer on /dev/ttyACM*, so the character does not
+    take the port over -- the loop just renders character frames instead of the
+    dashboard until someone flips the mode back.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.mode = "dashboard"
+        self.state = "idle"
+        self.level = 0
+        self.text = ""
+
+    def snapshot(self):
+        with self.lock:
+            return self.mode, self.state, self.level, self.text
+
+    def status(self):
+        mode, state, level, text = self.snapshot()
+        return json.dumps({"mode": mode, "state": state, "level": level, "text": text},
+                          ensure_ascii=False)
+
+    def apply(self, line: str) -> str:
+        parts = line.strip().split(None, 1)
+        if not parts:
+            return "ERR empty"
+        cmd = parts[0].lower()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        with self.lock:
+            if cmd == "status":
+                return json.dumps({"mode": self.mode, "state": self.state,
+                                   "level": self.level, "text": self.text},
+                                  ensure_ascii=False)
+            if cmd == "char":
+                what = arg.lower()
+                if what in ("on", "start", "1"):
+                    self.mode = "character"
+                    self.state = "idle"
+                    self.level = 0
+                    self.text = ""
+                elif what in ("off", "stop", "0", "dashboard"):
+                    self.mode = "dashboard"
+                elif what == "toggle":
+                    if self.mode == "character":
+                        self.mode = "dashboard"
+                    else:
+                        self.mode = "character"
+                        self.state = "idle"
+                        self.level = 0
+                        self.text = ""
+                else:
+                    return "ERR usage: char on|off|toggle"
+                return f"OK mode={self.mode}"
+            if cmd == "state":
+                if arg not in CHARACTER_STATES:
+                    return f"ERR usage: state {'|'.join(CHARACTER_STATES)}"
+                self.state = arg
+                if arg != "speaking":
+                    self.level = 0
+                return f"OK state={self.state}"
+            if cmd == "level":
+                try:
+                    self.level = max(0, min(255, int(arg)))
+                except ValueError:
+                    return "ERR usage: level 0..255"
+                return f"OK level={self.level}"
+            if cmd == "say":
+                self.text = arg[:400]
+                return f"OK say={len(self.text)}"
+            return f"ERR unknown command: {cmd}"
+
+
+class ControlServer(threading.Thread):
+    """Unix socket (/run/turzx.sock, mode 0666) accepting one-line commands."""
+
+    def __init__(self, ctl: PanelControl, path: str = CONTROL_SOCKET):
+        super().__init__(daemon=True, name="turzx-control")
+        self.ctl = ctl
+        self.path = path
+
+    def run(self):
+        try:
+            if os.path.exists(self.path):
+                os.unlink(self.path)
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(self.path)
+            os.chmod(self.path, 0o666)
+            srv.listen(8)
+            srv.settimeout(0.5)
+        except Exception as e:
+            log.error(f"control socket {self.path} unavailable: {e}")
+            return
+        log.info(f"control socket ready at {self.path}")
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except Exception as e:
+                log.warning(f"control accept failed: {e}")
+                time.sleep(0.2)
+                continue
+            try:
+                conn.settimeout(1.0)
+                data = b""
+                while b"\n" not in data and len(data) < 8192:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                reply = self.ctl.apply(data.decode("utf-8", "replace").strip())
+                conn.sendall((reply + "\n").encode("utf-8"))
+            except Exception as e:
+                log.warning(f"control client error: {e}")
+            finally:
+                conn.close()
+
+
 def main():
     port = sys.argv[1] if len(sys.argv) > 1 else "AUTO"
     # TURZX_BRIGHTNESS=0..100 (100 = max brightness). Was hard-coded 60; user asked for half.
@@ -607,6 +742,14 @@ def main():
     except ValueError:
         brightness = 30
     renderer = DashboardRenderer(width=DISPLAY_HEIGHT, height=DISPLAY_WIDTH)
+    char_renderer = None
+    if CharacterRenderer is not None:
+        try:
+            char_renderer = CharacterRenderer(width=DISPLAY_HEIGHT, height=DISPLAY_WIDTH)
+        except Exception as e:
+            log.error(f"character renderer failed to start: {e}")
+    ctl = PanelControl()
+    ControlServer(ctl).start()
 
     while True:
         try:
@@ -636,16 +779,33 @@ def main():
                 fps_t0 = time.monotonic()
                 next_t = time.monotonic()
                 prev_img = None
+                prev_mode = None
+                char_t0 = None
                 while True:
-                    stats = SystemStats()
-                    img = renderer.render(stats)
-                    if prev_img is None or not partial:
+                    mode, cstate, clevel, ctext = ctl.snapshot()
+                    if mode == "character" and char_renderer is not None:
+                        if char_t0 is None:
+                            char_t0 = time.monotonic()
+                        img = char_renderer.render(cstate, clevel, ctext,
+                                                   time.monotonic() - char_t0)
+                        target = max(0.03, CHARACTER_INTERVAL)
+                    else:
+                        char_t0 = None
+                        stats = SystemStats()
+                        img = renderer.render(stats)
+                        target = interval
+                    switched = mode != prev_mode
+                    if prev_img is None or not partial or switched:
                         display.send_image(img)
                         sent += img.size[0] * img.size[1] * 2
                     else:
                         rects = dirty_rects(prev_img, img)
                         for (x0, y0, x1, y1) in rects or []:
                             sent += display.send_region(img, x0, y0, x1, y1)
+                    if switched:
+                        log.info(f"mode -> {mode}" + (f" ({cstate})" if mode == "character" else ""))
+                        prev_mode = mode
+                        next_t = time.monotonic()
                     prev_img = img
                     frames += 1
                     if frames % 30 == 0:
@@ -654,7 +814,7 @@ def main():
                                  f"sent {sent / elapsed / 1024:.0f} KiB/s")
                         frames, sent, fps_t0 = 0, 0, time.monotonic()
                     # pace the loop: the USB link is saturated well before 10 fps
-                    next_t += interval
+                    next_t += target
                     delay = next_t - time.monotonic()
                     if delay > 0:
                         time.sleep(delay)

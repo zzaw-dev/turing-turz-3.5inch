@@ -206,6 +206,8 @@ estimated: **0.40 fps**. Four changes took it from 0.4 fps to ~12 fps (then pace
 | `TURZX_INTERVAL` | `0.75` | Target seconds between frames (deadline pacing, no drift) |
 | `TURZX_BRIGHTNESS` | `30` | Backlight, `0`–`100` (`100` = maximum). Lower is easier on the eyes at night |
 | `TURZX_FULL_FRAME` | unset | `1` disables partial updates — escape hatch for firmware that mishandles them |
+| `TURZX_SOCKET` | `/run/turzx.sock` | Unix socket for the character-mode control commands |
+| `TURZX_CHAR_INTERVAL` | `0.08` | Frame pacing (seconds) while the character is on screen |
 
 ```bash
 # e.g. calmer 2 s cadence via a systemd override
@@ -218,6 +220,40 @@ The loop logs real fps and transfer rate every 30 frames:
 
 ```
 [INFO] frame rate: 1.33 fps, sent 18 KiB/s
+```
+
+---
+
+## Character mode (control socket)
+
+The dashboard stays the default. A second renderer, `character.py`, draws a small
+speaking blob (128×128, states `idle` / `listening` / `thinking` / `speaking`,
+a wrapped subtitle and a status label). `monitor.py` remains the only writer on
+the serial port: it listens on a Unix socket (`TURZX_SOCKET`, mode `0666`, so no
+root is needed to talk to it) and swaps which renderer feeds the frame loop.
+
+```bash
+turzx-char status                 # {"mode": "dashboard", ...}
+turzx-char toggle                 # dashboard <-> character
+turzx-char on | off
+turzx-char state listening        # idle | listening | thinking | speaking
+turzx-char level 180              # mouth amplitude 0..255 while speaking
+turzx-char say "Ahoj, jak se máš?"   # subtitle (empty string clears)
+turzx-char demo                   # quick tour through all states
+```
+
+Line protocol on the socket: `status`, `char on|off|toggle`, `state <s>`,
+`level <n>`, `say <text>`; each replies with `OK ...`, `ERR ...` or a JSON status.
+
+Only the changed rectangles are sent, so an idle character costs about 1 KiB per
+antenna pulse and a blink about 3 KiB — the USB link is never the bottleneck.
+Switching modes forces one full frame (≈2.5 s at ~120 KiB/s) and then the frame
+loop re-renders the dashboard as usual.
+
+Keyboard shortcut (Hyprland, `~/.config/hypr/bindings.lua`):
+
+```lua
+o.bind("SUPER + SHIFT + V", "TURZX postavička", "turzx-char toggle")
 ```
 
 ---
