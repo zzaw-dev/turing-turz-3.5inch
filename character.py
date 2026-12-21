@@ -29,13 +29,15 @@ HEIGHT = 320
 ASSET_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "assets", "hermes_mascot.png")
 
-# left art area (x0, y0, x1, y1) and its centre
-AREA_X0, AREA_Y0, AREA_X1, AREA_Y1 = 4, 6, 244, 310
+# left art area (x0, y0, x1, y1) and its centre -- kept compact on purpose:
+# a ~164x212 sprite is ~68 KiB per full redraw (~0.6 s at ~120 KiB/s) instead
+# of ~190 KiB (~1.6 s) at 236x300, so pose changes feel snappy.
+AREA_X0, AREA_Y0, AREA_X1, AREA_Y1 = 4, 6, 176, 310
 AREA_CX = (AREA_X0 + AREA_X1) // 2
 AREA_CY = (AREA_Y0 + AREA_Y1) // 2
 
 # Right text column
-COL_X0, COL_X1 = 252, 474
+COL_X0, COL_X1 = 184, 474
 COL_CX = (COL_X0 + COL_X1) // 2
 
 GLOW_STEP = {"idle": 0.45, "speaking": 0.30, "listening": 0.30, "thinking": 0.25}
@@ -75,10 +77,10 @@ BLINK_CYCLE = {"idle": 3.6, "listening": 4.6, "thinking": 2.8, "speaking": 3.0}
 # rotation (deg, PIL CCW), panel size limits and the glow anchor.  Crops keep
 # the whole head inside the frame and avoid the digit columns / shield text.
 POSES = {
-    "idle":      dict(box=None,                flip=False, rot=0.0,  max_h=300, max_w=236, anchor=ANCHOR_EAR),
-    "listening": dict(box=(118, 28, 348, 315), flip=False, rot=4.0,  max_h=300, max_w=236, anchor=ANCHOR_EAR),
-    "thinking":  dict(box=(118, 28, 348, 315), flip=True,  rot=-7.0, max_h=286, max_w=236, anchor=ANCHOR_EAR),
-    "speaking":  dict(box=(118, 28, 348, 342), flip=False, rot=-2.0, max_h=300, max_w=236, anchor=ANCHOR_MOUTH),
+    "idle":      dict(box=None,                flip=False, rot=0.0,  max_h=212, max_w=164, anchor=ANCHOR_EAR),
+    "listening": dict(box=(118, 28, 348, 315), flip=False, rot=4.0,  max_h=212, max_w=164, anchor=ANCHOR_EAR),
+    "thinking":  dict(box=(118, 28, 348, 315), flip=True,  rot=-7.0, max_h=204, max_w=164, anchor=ANCHOR_EAR),
+    "speaking":  dict(box=(118, 28, 348, 342), flip=False, rot=-2.0, max_h=212, max_w=164, anchor=ANCHOR_MOUTH),
 }
 
 FONT_CANDIDATES = (
@@ -117,15 +119,15 @@ class CharacterRenderer:
     def __init__(self, width=WIDTH, height=HEIGHT):
         self.width = width
         self.height = height
-        self._font_name = _load_font(15)
-        self._font_text = _load_font(18)
-        self._font_label = _load_font(11)
+        self._font_name = _load_font(16)
+        self._font_text = _load_font(20)
+        self._font_label = _load_font(12)
         self._font_hint = _load_font(10)
         self._bg = self._make_background()
         self._master = Image.open(ASSET_PATH).convert("RGBA")
         self._variants = {}
         self._poses = {}
-        self._glow_r = 46
+        self._glow_r = 34
         self._frame_cache = {}
 
     # ---------------------------------------------------------------- helpers
@@ -270,31 +272,31 @@ class CharacterRenderer:
 
         if state == "idle":
             ph = 0.5 + 0.5 * math.sin(tq * 2.0)
-            rr = 24 + 3 * ph
+            rr = 17 + 2 * ph
             d.ellipse(ring(rr), outline=a + (int(18 + 55 * ph),), width=2)
         elif state == "listening":
             for k in range(2):
                 p = (tq * 1.1 + k * 0.5) % 1.0
-                rr = 22 + p * 16
+                rr = 16 + p * 11
                 alpha = int(160 * (1 - p))
                 if alpha > 8:
                     d.ellipse(ring(rr), outline=a + (alpha,), width=2)
         elif state == "thinking":
-            rr = 24
+            rr = 17
             d.ellipse(ring(rr), outline=a + (52,), width=1)
             ang = tq * 5.0
             px = R + rr * math.cos(ang)
             py = R + rr * math.sin(ang)
-            d.ellipse((px - 4, py - 4, px + 4, py + 4), fill=a + (240,))
+            d.ellipse((px - 3, py - 3, px + 3, py + 3), fill=a + (240,))
         else:  # speaking
             lv = max(0, min(255, level)) / 255.0
-            rr = 22 + 5 * lv
+            rr = 16 + 4 * lv
             d.ellipse(ring(rr), outline=a + (int(80 + 140 * lv),), width=2)
 
         img.paste(ov, (cx - R, cy - R), ov)
 
     def _draw_bars(self, img, state, tqb, level):
-        n, bw, gap = 10, 6, 6
+        n, bw, gap = 12, 7, 7
         base_y = 288
         max_h = 26
         total = n * bw + (n - 1) * gap
@@ -360,10 +362,10 @@ class CharacterRenderer:
 
         # subtitle, vertically centred in the column
         if text:
-            lines = self._wrap(text, self._font_text, COL_X1 - COL_X0 - 8, max_lines=7)
-            line_h = 25
+            lines = self._wrap(text, self._font_text, COL_X1 - COL_X0 - 8, max_lines=6)
+            line_h = 27
             total_h = line_h * len(lines)
-            y0 = 52 + max(0, (178 - total_h) // 2)
+            y0 = 54 + max(0, (176 - total_h) // 2)
             for i, line in enumerate(lines):
                 d.text((COL_CX, y0 + i * line_h + line_h // 2), line,
                        fill=(236, 242, 250), font=self._font_text, anchor="mm")

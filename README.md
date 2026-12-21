@@ -241,7 +241,9 @@ mirrored and tilted away while thinking, head-and-collar while speaking (whole
 head in frame, no cropped crown) — and a glow effect is anchored to the drawing
 (rings around the headphone ear cup while listening, a speech ring at the mouth
 while speaking). Poses are crops/mirror/rotations of the same master art, so no
-extra art files are needed.
+extra art files are needed. The art is kept compact (164x212 on the left,
+text column widened to 290 px) because every pose swap redraws it: ~68 KiB
+(~0.6 s) instead of ~190 KiB (~1.6 s) at 236x300.
 
 On top of the poses there is expression animation applied to the master art
 before posing: the visible eye is squashed for blinking (open → half → closed,
