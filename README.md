@@ -235,12 +235,14 @@ emblem source: ink → alpha, the Debian swirl logo and the spiral medallion are
 cut out (the medallion becomes an "Í" monogram ring), the headphone spiral
 becomes a speaker-driver motif, and the shield caption reads `ÍRIS`.
 
-Poses are all head close-ups of the drawn 3/4 profile at one scale (the
-distant full-figure view was dropped so the framing never jumps): idle faces
-right, listening tilts +4° toward the text, thinking is the profile mirrored
-and tilted back (she looks away), speaking adds the collar. A genuinely
-front-facing view needs its own drawing — mirroring half of the profile yields
-a Rorschach-like mask, so it is not used.
+Two views, both head close-ups at one scale:
+- **side** — the drawn 3/4 profile (`assets/hermes_mascot.png`): idle, listening
+  (tilted +4° toward the text);
+- **front** — a dedicated front-facing line-art portrait
+  (`assets/iris_front.png`, generated locally with ComfyUI Z-Image Turbo, seed
+  and prompt in `assets/iris_front.prompt.txt`, converted by
+  `assets/make_front.py`): thinking (half-lidded eyes, orbiting dot on the ear
+  cup) and speaking (mouth flap + speech ring).
 
 Expression animation is applied to the view's master before posing:
 - blink: eyes squashed (half 0.58, closed 0.16), happy closes them into an

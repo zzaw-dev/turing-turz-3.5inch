@@ -1,0 +1,15 @@
+assets/iris_front.png — front-facing portrait of Íris
+
+Generated locally with ComfyUI (Z-Image Turbo, fp8, 8 steps, cfg 1,
+res_multistep/simple, 1024x1024): diffusion_models/z_image_turbo_fp8_e4m3fn.safetensors
++ text_encoders/Qwen3-4B-Q4_K_M.gguf (lumina2) + vae/flux_vae.safetensors.
+Seed 101. Converted to panel art by assets/make_front.py (ink -> alpha, white RGB,
+cropped to bbox, 600 px tall).
+
+Prompt:
+Black and white ink line art emblem of an anime girl drawn from the front, facing the viewer
+directly, symmetrical front bust portrait. Long straight white hair with soft bangs framing the
+face, large expressive anime eyes, calm gentle expression. She wears a round headphone on each ear
+with concentric circle speaker rings, and feathered wings rise behind her shoulders. Bold clean
+vector line art, pure black ink on flat white background, high contrast, minimal shading,
+sticker-like emblem, centered composition, no text, no letters, no watermark.

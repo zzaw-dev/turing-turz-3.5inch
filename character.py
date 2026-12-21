@@ -6,14 +6,11 @@ from the black-on-white emblem source by assets/make_mascot.py.  She sits on
 the left of the 480x320 landscape frame; the right column carries her name, the
 status label, the wrapped subtitle, a waveform driven by `level` and a hint.
 
-All poses are head close-ups of the drawn 3/4 profile so the framing stays
-consistent:
-  idle       profile, facing right
-  listening  profile, tilted +4 deg (leaning toward the text)
-  thinking   profile mirrored + tilted back (she looks away)
-  speaking   profile with the collar in frame (mouth ring + lip flap)
-A genuine front-facing view needs its own drawing: mirroring half of the 3/4
-profile gives a Rorschach-like mask, not a front face, so it is not used.
+Two views, both head close-ups at one scale:
+  side   the drawn 3/4 profile (assets/hermes_mascot.png) - idle, listening
+  front  a dedicated front-facing line-art portrait (assets/iris_front.png,
+         generated with Z-Image Turbo and converted by assets/make_front.py)
+         - thinking, speaking
 
 Expression animation is applied to the view's master before posing:
   * blink: the eye(s) are squashed (half 0.58, closed 0.16); happy closes them
@@ -42,6 +39,8 @@ HEIGHT = 320
 
 ASSET_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "assets", "hermes_mascot.png")
+FRONT_ASSET_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "assets", "iris_front.png")
 
 # left art area (x0, y0, x1, y1) and its centre -- kept compact on purpose:
 # a ~164x212 sprite is ~68 KiB per full redraw (~0.6 s at ~120 KiB/s).
@@ -76,33 +75,43 @@ LABEL_CS = {
     "speaking": "MLUVÍM",
 }
 
-# ---- geometry in master pixels (full asset 474x600) -------------------------
-# side 3/4 view features
+# ---- geometry in master pixels ---------------------------------------------
+# side 3/4 view (assets/hermes_mascot.png, 474x600)
 SIDE_EYE = (259, 170, 297, 202)
 SIDE_MOUTH_BOX = (289, 236, 314, 252)
 SIDE_MOUTH_C = (301, 245)
 SIDE_CHEEKS = [(272, 214, 9, 5)]
 SIDE_EAR = (181.5, 176.0)
-SIDE_CROP = (118, 28, 348, 315)
+SIDE_CROP = (118, 28, 348, 315)      # head close-up
+SIDE_BUST = (118, 28, 348, 342)      # head + collar
+# front view (assets/iris_front.png, 647x600)
+FRONT_EYE_L = (210, 236, 286, 302)
+FRONT_EYE_R = (352, 236, 430, 302)
+FRONT_MOUTH_BOX = (292, 344, 345, 366)
+FRONT_MOUTH_C = (318, 354)
+FRONT_CHEEKS = [(226, 330, 16, 8), (415, 330, 16, 8)]
+FRONT_EAR_L = (169, 261)              # her right ear cup (viewer's left)
+FRONT_CROP = (118, 8, 522, 510)       # head close-up (wings out of frame)
 
 VIEW_FEATURES = {
     "side":  dict(eyes=[SIDE_EYE], mouth_box=SIDE_MOUTH_BOX, mouth_c=SIDE_MOUTH_C,
-                  cheeks=SIDE_CHEEKS),
+                  cheeks=SIDE_CHEEKS, mouth_scale=1.0),
+    "front": dict(eyes=[FRONT_EYE_L, FRONT_EYE_R], mouth_box=FRONT_MOUTH_BOX,
+                  mouth_c=FRONT_MOUTH_C, cheeks=FRONT_CHEEKS, mouth_scale=1.8),
 }
 
 # view pose: crop box in that view's master, panel size limits, vertical nudge
 VIEW_POSES = {
-    "side":  dict(box=SIDE_CROP, max_h=212, max_w=164, dy=0),
+    "side":  dict(max_h=212, max_w=164),
+    "front": dict(max_h=212, max_w=164),
 }
-SIDE_CROP = (118, 28, 348, 315)      # head close-up
-SIDE_BUST = (118, 28, 348, 342)      # head + collar
 
 # state -> pose spec (view, crop, mirror, rotation, glow anchor in view coords)
 STATE_POSE = {
-    "idle":      dict(view="side", box=SIDE_CROP, flip=False, rot=0.0,  anchor=SIDE_EAR),
-    "listening": dict(view="side", box=SIDE_CROP, flip=False, rot=4.0,  anchor=SIDE_EAR),
-    "thinking":  dict(view="side", box=SIDE_CROP, flip=True,  rot=-6.0, anchor=SIDE_EAR, max_h=204),
-    "speaking":  dict(view="side", box=SIDE_BUST, flip=False, rot=0.0,  anchor=SIDE_MOUTH_C),
+    "idle":      dict(view="side",  box=SIDE_CROP,  flip=False, rot=0.0, anchor=SIDE_EAR),
+    "listening": dict(view="side",  box=SIDE_CROP,  flip=False, rot=4.0, anchor=SIDE_EAR),
+    "thinking":  dict(view="front", box=FRONT_CROP, flip=False, rot=0.0, anchor=FRONT_EAR_L, max_h=198),
+    "speaking":  dict(view="front", box=FRONT_CROP, flip=False, rot=0.0, anchor=FRONT_MOUTH_C),
 }
 
 BLINK_SQUASH = {"half": 0.58, "closed": 0.16}
@@ -175,7 +184,8 @@ class CharacterRenderer:
         self._font_label = _load_font(12)
         self._font_hint = _load_font(10)
         self._bg = self._make_background()
-        self._masters = {"side": Image.open(ASSET_PATH).convert("RGBA")}
+        self._masters = {"side": Image.open(ASSET_PATH).convert("RGBA"),
+                         "front": Image.open(FRONT_ASSET_PATH).convert("RGBA")}
         self._variants = {}
         self._poses = {}
         self._glow_r = 34
@@ -194,32 +204,36 @@ class CharacterRenderer:
         return img
 
     # ------------------------------------------------------------- expressions
-    def _draw_mouth(self, d, mode, cx, cy):
+    def _draw_mouth(self, d, mode, cx, cy, k=1.0):
+        w = max(2, int(round(2.5 * k)))
         if mode.startswith("open"):
             n = int(mode[4:])
-            hw = 5.5 + n * 1.2
-            hh = 1.0 + n * 2.2
+            hw = (5.5 + n * 1.2) * k
+            hh = (1.0 + n * 2.2) * k
             d.ellipse([cx - hw, cy - hh, cx + hw, cy + hh],
-                      outline=WHITE, width=2)
+                      outline=WHITE, width=w)
         elif mode == "smile":
-            d.arc([cx - 8, cy - 7, cx + 8, cy + 5], start=20, end=160,
-                  fill=WHITE, width=3)
+            d.arc([cx - 8 * k, cy - 7 * k, cx + 8 * k, cy + 5 * k], start=20,
+                  end=160, fill=WHITE, width=w + 1)
         elif mode == "smile_big":
-            d.arc([cx - 10, cy - 9, cx + 10, cy + 7], start=15, end=165,
-                  fill=WHITE, width=3)
+            d.arc([cx - 10 * k, cy - 9 * k, cx + 10 * k, cy + 7 * k], start=15,
+                  end=165, fill=WHITE, width=w + 1)
         elif mode == "o_small":
-            d.ellipse([cx - 4, cy - 4, cx + 4, cy + 4], outline=WHITE, width=2)
+            d.ellipse([cx - 4 * k, cy - 4 * k, cx + 4 * k, cy + 4 * k],
+                      outline=WHITE, width=w)
         elif mode == "o_big":
-            d.ellipse([cx - 6, cy - 7, cx + 6, cy + 7], outline=WHITE, width=3)
+            d.ellipse([cx - 6 * k, cy - 7 * k, cx + 6 * k, cy + 7 * k],
+                      outline=WHITE, width=w + 1)
         elif mode == "frown":
-            d.arc([cx - 8, cy - 1, cx + 8, cy + 11], start=200, end=340,
-                  fill=WHITE, width=3)
+            d.arc([cx - 8 * k, cy - 1 * k, cx + 8 * k, cy + 11 * k], start=200,
+                  end=340, fill=WHITE, width=w + 1)
         elif mode == "teeth":
-            d.rounded_rectangle([cx - 8, cy - 3, cx + 8, cy + 3], radius=2,
-                                outline=WHITE, width=2)
-            d.line([(cx, cy - 3), (cx, cy + 3)], fill=WHITE, width=1)
-            d.line([(cx - 4, cy - 3), (cx - 4, cy + 3)], fill=WHITE, width=1)
-            d.line([(cx + 4, cy - 3), (cx + 4, cy + 3)], fill=WHITE, width=1)
+            d.rounded_rectangle([cx - 8 * k, cy - 3 * k, cx + 8 * k, cy + 3 * k],
+                                radius=max(1, int(round(2 * k))), outline=WHITE,
+                                width=w)
+            for fx in (0.0, -0.5, 0.5):
+                d.line([(cx + fx * 8 * k, cy - 3 * k), (cx + fx * 8 * k, cy + 3 * k)],
+                       fill=WHITE, width=max(1, int(round(1.5 * k))))
 
     def _variant(self, view, eye, mouth, blush):
         """View master with the expression applied (cached)."""
@@ -245,15 +259,19 @@ class CharacterRenderer:
                           (x0, y0))
                 d = ImageDraw.Draw(img)
                 cy = (y0 + y1) // 2
-                d.arc([x0 + 2, cy - 7, x1 - 2, cy + 7], start=200, end=340,
-                      fill=WHITE, width=3)
+                eh = y1 - y0
+                ew = x1 - x0
+                ry = max(7, int(round(eh * 0.23)))
+                d.arc([x0 + ew * 0.07, cy - ry, x1 - ew * 0.07, cy + ry],
+                      start=200, end=340, fill=WHITE,
+                      width=max(3, int(round(eh * 0.085))))
 
         if mouth and mouth != "line":
             mx0, my0, mx1, my1 = feat["mouth_box"]
             img.paste(Image.new("RGBA", (mx1 - mx0, my1 - my0), (0, 0, 0, 0)),
                       (mx0, my0))
             d = ImageDraw.Draw(img)
-            self._draw_mouth(d, mouth, *feat["mouth_c"])
+            self._draw_mouth(d, mouth, *feat["mouth_c"], k=feat.get("mouth_scale", 1.0))
 
         if blush:
             d = ImageDraw.Draw(img)
