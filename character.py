@@ -6,11 +6,14 @@ from the black-on-white emblem source by assets/make_mascot.py.  She sits on
 the left of the 480x320 landscape frame; the right column carries her name, the
 status label, the wrapped subtitle, a waveform driven by `level` and a hint.
 
-Two views, both head close-ups so the framing stays consistent:
-  side   the drawn 3/4 profile (idle, listening -- tilted +4 deg while listening)
-  front  a symmetric face built by mirroring the left half of the profile
-         around x=302 (two eyes, two headphone cups, centered mouth)
-         (thinking, speaking)
+All poses are head close-ups of the drawn 3/4 profile so the framing stays
+consistent:
+  idle       profile, facing right
+  listening  profile, tilted +4 deg (leaning toward the text)
+  thinking   profile mirrored + tilted back (she looks away)
+  speaking   profile with the collar in frame (mouth ring + lip flap)
+A genuine front-facing view needs its own drawing: mirroring half of the 3/4
+profile gives a Rorschach-like mask, not a front face, so it is not used.
 
 Expression animation is applied to the view's master before posing:
   * blink: the eye(s) are squashed (half 0.58, closed 0.16); happy closes them
@@ -82,35 +85,24 @@ SIDE_CHEEKS = [(272, 214, 9, 5)]
 SIDE_EAR = (181.5, 176.0)
 SIDE_CROP = (118, 28, 348, 315)
 
-# front view: left half of the profile mirrored around x = FRONT_CX
-FRONT_CX, FRONT_L = 302, 151
-FRONT_Y0, FRONT_Y1 = 20, 330
-FRONT_EYES = [(108, 150, 146, 182), (156, 150, 194, 182)]
-FRONT_MOUTH_BOX = (138, 216, 163, 232)
-FRONT_MOUTH_C = (150, 225)
-FRONT_CHEEKS = [(88, 196, 8, 4.5), (212, 196, 8, 4.5)]
-FRONT_EAR_L = (30.5, 156.0)       # her right ear cup (viewer's left)
-FRONT_MOUTH_ANCHOR = (150.0, 225.0)
-
 VIEW_FEATURES = {
     "side":  dict(eyes=[SIDE_EYE], mouth_box=SIDE_MOUTH_BOX, mouth_c=SIDE_MOUTH_C,
                   cheeks=SIDE_CHEEKS),
-    "front": dict(eyes=FRONT_EYES, mouth_box=FRONT_MOUTH_BOX, mouth_c=FRONT_MOUTH_C,
-                  cheeks=FRONT_CHEEKS),
 }
 
 # view pose: crop box in that view's master, panel size limits, vertical nudge
 VIEW_POSES = {
     "side":  dict(box=SIDE_CROP, max_h=212, max_w=164, dy=0),
-    "front": dict(box=None, max_h=212, max_w=164, dy=5),
 }
+SIDE_CROP = (118, 28, 348, 315)      # head close-up
+SIDE_BUST = (118, 28, 348, 342)      # head + collar
 
-# state -> (view, rotation, anchor in that view's master coords)
+# state -> pose spec (view, crop, mirror, rotation, glow anchor in view coords)
 STATE_POSE = {
-    "idle":      ("side",  0.0, SIDE_EAR),
-    "listening": ("side",  4.0, SIDE_EAR),
-    "thinking":  ("front", 0.0, FRONT_EAR_L),
-    "speaking":  ("front", 0.0, FRONT_MOUTH_ANCHOR),
+    "idle":      dict(view="side", box=SIDE_CROP, flip=False, rot=0.0,  anchor=SIDE_EAR),
+    "listening": dict(view="side", box=SIDE_CROP, flip=False, rot=4.0,  anchor=SIDE_EAR),
+    "thinking":  dict(view="side", box=SIDE_CROP, flip=True,  rot=-6.0, anchor=SIDE_EAR, max_h=204),
+    "speaking":  dict(view="side", box=SIDE_BUST, flip=False, rot=0.0,  anchor=SIDE_MOUTH_C),
 }
 
 BLINK_SQUASH = {"half": 0.58, "closed": 0.16}
@@ -174,16 +166,6 @@ def _resample(name, fallback):
     return getattr(getattr(Image, "Resampling", Image), name, fallback)
 
 
-def _make_front_master(master):
-    """Symmetric front view: mirror the left half of the 3/4 profile."""
-    left = master.crop((FRONT_CX - FRONT_L, FRONT_Y0, FRONT_CX, FRONT_Y1))
-    right = left.transpose(Image.FLIP_LEFT_RIGHT)
-    out = Image.new("RGBA", (2 * FRONT_L, FRONT_Y1 - FRONT_Y0), (0, 0, 0, 0))
-    out.paste(left, (0, 0))
-    out.paste(right, (FRONT_L, 0))
-    return out
-
-
 class CharacterRenderer:
     def __init__(self, width=WIDTH, height=HEIGHT):
         self.width = width
@@ -193,8 +175,7 @@ class CharacterRenderer:
         self._font_label = _load_font(12)
         self._font_hint = _load_font(10)
         self._bg = self._make_background()
-        master = Image.open(ASSET_PATH).convert("RGBA")
-        self._masters = {"side": master, "front": _make_front_master(master)}
+        self._masters = {"side": Image.open(ASSET_PATH).convert("RGBA")}
         self._variants = {}
         self._poses = {}
         self._glow_r = 34
@@ -291,15 +272,18 @@ class CharacterRenderer:
         cached = self._poses.get(key)
         if cached is not None:
             return cached
-        view, ang, anchor = STATE_POSE[state]
-        spec = VIEW_POSES[view]
-        img = self._variant(view, eye, mouth, blush)
-        ax, ay = anchor
-        if spec["box"]:
-            bx0, by0, bx1, by1 = spec["box"]
-            img = img.crop((bx0, by0, bx1, by1))
-            ax -= bx0
-            ay -= by0
+        spec = STATE_POSE[state]
+        base = VIEW_POSES[spec["view"]]
+        img = self._variant(spec["view"], eye, mouth, blush)
+        ax, ay = spec["anchor"]
+        bx0, by0, bx1, by1 = spec["box"]
+        img = img.crop((bx0, by0, bx1, by1))
+        ax -= bx0
+        ay -= by0
+        if spec["flip"]:
+            img = img.transpose(Image.FLIP_LEFT_RIGHT)
+            ax = img.width - ax
+        ang = spec["rot"]
         if ang:
             w, h = img.size
             t = math.radians(ang)
@@ -310,13 +294,14 @@ class CharacterRenderer:
             ax = nw / 2.0 + dx * math.cos(t) + dy * math.sin(t)
             ay = nh / 2.0 - dx * math.sin(t) + dy * math.cos(t)
         w, h = img.size
-        scale = min(spec["max_h"] / h, spec["max_w"] / w)
+        max_h = spec.get("max_h", base["max_h"])
+        scale = min(max_h / h, base["max_w"] / w)
         nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
         img = img.resize((nw, nh), _resample("LANCZOS", 1))
         ax *= scale
         ay *= scale
         px0 = AREA_CX - nw // 2
-        py0 = AREA_CY - nh // 2 + spec.get("dy", 0)
+        py0 = AREA_CY - nh // 2
         result = (img, px0, py0, (int(round(px0 + ax)), int(round(py0 + ay))),
                   (px0, py0, nw, nh))
         if len(self._poses) > 24:
@@ -400,10 +385,10 @@ class CharacterRenderer:
             px = R + rr * math.cos(ang)
             py = R + rr * math.sin(ang)
             d.ellipse((px - 3, py - 3, px + 3, py + 3), fill=a + (240,))
-        else:  # speaking (front view: keep the ring snug around the mouth)
+        else:  # speaking
             lv = max(0, min(255, level)) / 255.0
-            rr = 9 + 3 * lv
-            d.ellipse(ring(rr), outline=a + (int(70 + 130 * lv),), width=2)
+            rr = 15 + 4 * lv
+            d.ellipse(ring(rr), outline=a + (int(80 + 140 * lv),), width=2)
 
         img.paste(ov, (cx - R, cy - R), ov)
 

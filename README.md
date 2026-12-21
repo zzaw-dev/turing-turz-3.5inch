@@ -235,10 +235,12 @@ emblem source: ink → alpha, the Debian swirl logo and the spiral medallion are
 cut out (the medallion becomes an "Í" monogram ring), the headphone spiral
 becomes a speaker-driver motif, and the shield caption reads `ÍRIS`.
 
-Two head close-ups at the same scale (no distant full-figure view, so the
-framing never jumps): the drawn 3/4 profile ("side") for idle and listening
-(tilted +4°), and a symmetric front face ("front", built by mirroring the left
-half of the profile around x=302 in the master) for thinking and speaking.
+Poses are all head close-ups of the drawn 3/4 profile at one scale (the
+distant full-figure view was dropped so the framing never jumps): idle faces
+right, listening tilts +4° toward the text, thinking is the profile mirrored
+and tilted back (she looks away), speaking adds the collar. A genuinely
+front-facing view needs its own drawing — mirroring half of the profile yields
+a Rorschach-like mask, so it is not used.
 
 Expression animation is applied to the view's master before posing:
 - blink: eyes squashed (half 0.58, closed 0.16), happy closes them into an
