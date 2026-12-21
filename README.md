@@ -227,46 +227,33 @@ The loop logs real fps and transfer rate every 30 frames:
 ## Character mode (control socket)
 
 The dashboard stays the default. A second renderer, `character.py`, draws **Íris**
-(the messenger mascot) on the left of the 480×320 frame from
-`assets/hermes_mascot.png` and a text column on the right with her name, the
-status label (`PŘIPRAVEN` / `POSLOUCHÁM` / `PŘEMÝŠLÍM` / `MLUVÍM`), the wrapped
-subtitle and a waveform. `assets/make_mascot.py` builds the asset from the
-emblem source: ink → alpha, the Debian swirl logo and the spiral medallion are
-cut out (the medallion becomes an "Í" monogram ring), the headphone spiral
-becomes a speaker-driver motif, and the shield caption reads `ÍRIS`.
+on the left of the 480×320 frame and a text column on the right with her name,
+the status label (`PŘIPRAVEN` / `POSLOUCHÁM` / `PŘEMÝŠLÍM` / `MLUVÍM`), the
+wrapped subtitle, a waveform and a hint.
 
-Two views, both head close-ups at one scale:
-- **side** — the drawn 3/4 profile (`assets/hermes_mascot.png`): idle, listening
-  (tilted +4° toward the text);
-- **front** — a dedicated front-facing line-art portrait
-  (`assets/iris_front.png`, generated locally with ComfyUI Z-Image Turbo, seed
-  and prompt in `assets/iris_front.prompt.txt`, converted by
-  `assets/make_front.py`): thinking (half-lidded eyes, orbiting dot on the ear
-  cup) and speaking (mouth flap + speech ring).
+The art is a set of white-line-art-on-black panels (`assets/iris_*.png`), split
+from an expression sheet by `assets/make_panels.py`: smiling (side), thoughtful
+(side), talking (side) and front-view emotion panels (angry, surprised, shocked,
+blushing/love, excited). All panels are head-and-shoulders busts at the same
+scale, so the framing never jumps. `assets/hermes_mascot.png` (plus
+`assets/make_mascot.py`) is the original emblem the character was derived from;
+it is not loaded at runtime.
 
-Expression animation is applied to the view's master before posing:
-- blink: eyes squashed (half 0.58, closed 0.16), happy closes them into an
-  upward arc; per-state cycle 2.8–4.6 s, thinking stays half-lidded;
-- mouth: closed line swapped for a white outline — open sizes 1–3 from the
-  speech `level` while speaking, or smile / big smile / small & big "o" /
-  frown / gritted teeth for moods;
-- blush: two pink cheek ovals; mood decals drawn over the frame in the accent
-  colour: anger vein, exclamation marks, twinkling stars.
+State → panel: idle and listening = smiling side panel; thinking = thoughtful
+(hand on chin); speaking = talking (open mouth). Mood → panel (overrides the
+state and recolours the UI accent): `angry` red, `surprised` yellow, `wonder`
+(shocked panel) violet, `joy` smiling side pink, `love` blushing front pink,
+`excited` orange. `iris-talk` picks a mood per answer from punctuation and
+resets it when listening.
 
-Moods (`turzx-char mood neutral|angry|surprised|wonder|joy|excited`) override
-eyes, mouth, blush, decal and UI accent: angry = narrowed eyes, gritted teeth,
-red vein; surprised = big "o", exclamation marks; wonder = small "o", two
-stars; joy = happy arc eyes, smile, blush, stars; excited = big smile, blush,
-five twinkling stars. `iris-talk` picks a mood per answer from punctuation
-(bang -> joy/excited, question mark -> wonder) and resets it when listening.
-
-Only the changed rectangles are sent: idle ~11 KiB/s, thinking ~10 KiB/s,
-listening ~16 KiB/s, speaking ~48 KiB/s, sparkle moods ~29 KiB/s. Pose changes:
-listening->thinking and speaking->idle swap the view (~85–100 KiB, ~0.7 s);
-thinking->speaking is the same view, just a new expression (~19 KiB).
-`monitor.py` remains the only writer on the serial port: it listens on a Unix
-socket (`TURZX_SOCKET`, mode `0666`, so no root is needed to talk to it) and
-swaps which renderer feeds the frame loop.
+The renderer draws the overlays: a glow ring anchored on the headphone ear cup
+(two pulsing rings for moods, expanding rings for listening, an orbiting dot for
+thinking) or on the mouth while speaking, plus the waveform in the column. Only
+dirty rectangles are sent: idle ~15 KiB/s, listening ~34 KiB/s, speaking
+~46 KiB/s; a panel swap (state or mood change) is one partial redraw of
+~95–140 KiB (~1 s). `monitor.py` remains the only writer on the serial port: it
+listens on a Unix socket (`TURZX_SOCKET`, mode `0666`, so no root is needed to
+talk to it) and swaps which renderer feeds the frame loop.
 
 ```bash
 turzx-char status                 # {"mode": "dashboard", ...}
@@ -275,7 +262,7 @@ turzx-char on | off
 turzx-char state listening        # idle | listening | thinking | speaking
 turzx-char level 180              # mouth amplitude 0..255 while speaking
 turzx-char say "Ahoj, jak se máš?"   # subtitle (empty string clears)
-turzx-char mood joy               # neutral|angry|surprised|wonder|joy|excited
+turzx-char mood joy               # neutral|angry|surprised|wonder|joy|love|excited
 turzx-char demo                   # quick tour through all states + moods
 ```
 

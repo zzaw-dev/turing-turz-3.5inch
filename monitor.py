@@ -626,7 +626,7 @@ def dirty_rects(prev: Image.Image, cur: Image.Image, cell: int = 16, max_ratio: 
 CONTROL_SOCKET = os.environ.get("TURZX_SOCKET", "/run/turzx.sock")
 CHARACTER_INTERVAL = float(os.environ.get("TURZX_CHAR_INTERVAL", "0.08"))
 CHARACTER_STATES = ("idle", "listening", "thinking", "speaking")
-CHARACTER_MOODS = ("neutral", "angry", "surprised", "wonder", "joy", "excited")
+CHARACTER_MOODS = ("neutral", "angry", "surprised", "wonder", "joy", "love", "excited")
 
 
 class PanelControl:
