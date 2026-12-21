@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""Sprite renderer for the TURZX 3.5" panel: the Nous Hermes mascot emblem.
+"""Sprite renderer for the TURZX 3.5" panel: Íris, the messenger mascot.
 
-The art is a black-on-white emblem (assets/hermes_mascot.png: white ink with
-alpha on transparent, produced by assets/make_mascot.py).  It sits on the left
-of the 480x320 landscape frame (300 px tall); the right column carries the
+The art is assets/hermes_mascot.png: white ink with alpha on transparent, built
+from the black-on-white emblem source by assets/make_mascot.py.  She sits on
+the left of the 480x320 landscape frame; the right column carries her name, the
 status label, the wrapped subtitle, a waveform driven by `level` and a hint.
 
+Each interaction state shows her from a different angle by cropping/rotating
+the master art (head close-up while listening, tilted full figure while
+thinking, face-and-chest while speaking), with a glow effect anchored to a
+feature of the drawing (headphone ear cup / mouth).
+
 Animation is quantised on purpose: the USB link is ~120 KB/s and the frame loop
-sends only changed rectangles, so the glow rings tick every 0.3-0.45 s and the
+sends only changed rectangles, so glow rings tick every 0.25-0.45 s and the
 waveform every 0.22 s.  Between ticks frames are identical and cost zero bytes.
+A pose change redraws the whole left panel once (~145 KiB, ~1.2 s).
 """
 
 import math
@@ -22,9 +28,10 @@ HEIGHT = 320
 ASSET_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "assets", "hermes_mascot.png")
 
-MASCOT_H = 300
-MASCOT_X = 4
-MASCOT_Y = 10
+# left art area (x0, y0, x1, y1) and its centre
+AREA_X0, AREA_Y0, AREA_X1, AREA_Y1 = 4, 6, 244, 310
+AREA_CX = (AREA_X0 + AREA_X1) // 2
+AREA_CY = (AREA_Y0 + AREA_Y1) // 2
 
 # Right text column
 COL_X0, COL_X1 = 252, 474
@@ -34,6 +41,8 @@ GLOW_STEP = {"idle": 0.45, "speaking": 0.30, "listening": 0.30, "thinking": 0.25
 BAR_STEP = 0.22
 
 STATES = ("idle", "listening", "thinking", "speaking")
+
+NAME = "ÍRIS"
 
 ACCENT = {
     "idle": (95, 227, 192),       # teal
@@ -47,6 +56,21 @@ LABEL_CS = {
     "listening": "POSLOUCHÁM",
     "thinking": "PŘEMÝŠLÍM",
     "speaking": "MLUVÍM",
+}
+
+# Anchors in master-asset pixels (474x600).
+ANCHOR_EAR = (181.5, 176.0)    # headphone ear cup centre
+ANCHOR_MOUTH = (305.0, 250.0)  # her mouth
+
+# Per-state pose: optional crop box (master pixels), rotation (deg, PIL CCW),
+# target size on the panel (fits both limits), and which anchor the glow
+# effect follows.  Crops avoid the digit columns and the shield caption so no
+# text is ever sliced by the frame edge.
+POSES = {
+    "idle":      dict(box=None,                 rot=0.0,  max_h=300, max_w=236, anchor=ANCHOR_EAR),
+    "listening": dict(box=(130, 25, 340, 300),  rot=5.0,  max_h=300, max_w=236, anchor=ANCHOR_EAR),
+    "thinking":  dict(box=None,                 rot=-8.0, max_h=282, max_w=236, anchor=ANCHOR_EAR),
+    "speaking":  dict(box=(160, 60, 352, 350),  rot=-3.0, max_h=300, max_w=236, anchor=ANCHOR_MOUTH),
 }
 
 FONT_CANDIDATES = (
@@ -77,19 +101,21 @@ def _lerp(c1, c2, t):
     return tuple(int(a + (b - a) * t) for a, b in zip(c1, c2))
 
 
+def _resample(name, fallback):
+    return getattr(getattr(Image, "Resampling", Image), name, fallback)
+
+
 class CharacterRenderer:
     def __init__(self, width=WIDTH, height=HEIGHT):
         self.width = width
         self.height = height
+        self._font_name = _load_font(15)
         self._font_text = _load_font(18)
-        self._font_label = _load_font(13)
+        self._font_label = _load_font(11)
         self._font_hint = _load_font(10)
         self._bg = self._make_background()
-        self._sprite = self._load_sprite()
-        # swirl centre of the big Debian spiral (measured on the 457x600 asset:
-        # it lands at x=390, y=198), expressed as fractions of the sprite box
-        self._glow_c = (MASCOT_X + int(self._sprite.width * 0.853),
-                        MASCOT_Y + int(MASCOT_H * 0.330))
+        self._master = Image.open(ASSET_PATH).convert("RGBA")
+        self._poses = {}
         self._glow_r = 46
         self._frame_cache = {}
 
@@ -105,11 +131,40 @@ class CharacterRenderer:
                 px[x, y] = row_color
         return img
 
-    def _load_sprite(self):
-        src = Image.open(ASSET_PATH).convert("RGBA")
-        w = int(round(src.width * MASCOT_H / src.height))
-        resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", 1)
-        return src.resize((w, MASCOT_H), resample)
+    def _pose(self, state):
+        """Build (or fetch) the posed sprite and its glow centre in frame px."""
+        cached = self._poses.get(state)
+        if cached is not None:
+            return cached
+        spec = POSES[state]
+        img = self._master
+        ax, ay = spec["anchor"]
+        if spec["box"]:
+            bx0, by0, bx1, by1 = spec["box"]
+            img = img.crop((bx0, by0, bx1, by1))
+            ax -= bx0
+            ay -= by0
+        ang = spec["rot"]
+        if ang:
+            w, h = img.size
+            t = math.radians(ang)
+            dx, dy = ax - w / 2.0, ay - h / 2.0
+            img = img.rotate(ang, expand=True, resample=_resample("BICUBIC", 3),
+                             fillcolor=(0, 0, 0, 0))
+            nw, nh = img.size
+            ax = nw / 2.0 + dx * math.cos(t) + dy * math.sin(t)
+            ay = nh / 2.0 - dx * math.sin(t) + dy * math.cos(t)
+        w, h = img.size
+        scale = min(spec["max_h"] / h, spec["max_w"] / w)
+        nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+        img = img.resize((nw, nh), _resample("LANCZOS", 1))
+        ax *= scale
+        ay *= scale
+        px0 = AREA_CX - nw // 2
+        py0 = AREA_CY - nh // 2
+        result = (img, px0, py0, (int(round(px0 + ax)), int(round(py0 + ay))))
+        self._poses[state] = result
+        return result
 
     # --------------------------------------------------------------- drawing
     @staticmethod
@@ -133,9 +188,11 @@ class CharacterRenderer:
             lines[-1] = lines[-1].rstrip() + "…"
         return lines
 
-    def _draw_glow(self, img, state, tq, level):
-        cx, cy = self._glow_c
+    def _draw_glow(self, img, state, center, tq, level):
+        cx, cy = center
         R = self._glow_r
+        cx = max(R, min(self.width - R, cx))
+        cy = max(R, min(self.height - R, cy))
         ov = Image.new("RGBA", (2 * R, 2 * R), (0, 0, 0, 0))
         d = ImageDraw.Draw(ov)
         a = ACCENT.get(state, ACCENT["idle"])
@@ -146,12 +203,12 @@ class CharacterRenderer:
         if state == "idle":
             ph = 0.5 + 0.5 * math.sin(tq * 2.0)
             rr = 24 + 3 * ph
-            d.ellipse(ring(rr), outline=a + (int(18 + 50 * ph),), width=2)
+            d.ellipse(ring(rr), outline=a + (int(18 + 55 * ph),), width=2)
         elif state == "listening":
             for k in range(2):
                 p = (tq * 1.1 + k * 0.5) % 1.0
                 rr = 22 + p * 16
-                alpha = int(150 * (1 - p))
+                alpha = int(160 * (1 - p))
                 if alpha > 8:
                     d.ellipse(ring(rr), outline=a + (alpha,), width=2)
         elif state == "thinking":
@@ -163,8 +220,8 @@ class CharacterRenderer:
             d.ellipse((px - 4, py - 4, px + 4, py + 4), fill=a + (240,))
         else:  # speaking
             lv = max(0, min(255, level)) / 255.0
-            rr = 24 + 4 * lv
-            d.ellipse(ring(rr), outline=a + (int(70 + 130 * lv),), width=2)
+            rr = 22 + 5 * lv
+            d.ellipse(ring(rr), outline=a + (int(80 + 140 * lv),), width=2)
 
         img.paste(ov, (cx - R, cy - R), ov)
 
@@ -196,7 +253,7 @@ class CharacterRenderer:
         """Build one 480x320 frame.
 
         state : idle | listening | thinking | speaking
-        level : 0..255 audio amplitude (waveform/VU)
+        level : 0..255 audio amplitude (waveform/VU / speech ring)
         text  : subtitle text
         t     : seconds since character mode started (drives animation)
         """
@@ -215,8 +272,9 @@ class CharacterRenderer:
             return cached
 
         img = self._bg.copy()
-        img.paste(self._sprite, (MASCOT_X, MASCOT_Y), self._sprite)
-        self._draw_glow(img, state, qg * gstep, lq)
+        sprite, px0, py0, glow_at = self._pose(state)
+        img.paste(sprite, (px0, py0), sprite)
+        self._draw_glow(img, state, glow_at, qg * gstep, lq)
 
         d = ImageDraw.Draw(img)
         accent = ACCENT.get(state, ACCENT["idle"])
@@ -224,18 +282,19 @@ class CharacterRenderer:
         # column divider
         d.line([(COL_X0 - 4, 14), (COL_X0 - 4, 300)], fill=(30, 44, 62), width=1)
 
-        # status label
+        # her name + status label
+        d.text((COL_X0 + 4, 10), NAME, fill=accent, font=self._font_name, anchor="la")
         label = "● " + LABEL_CS.get(state, "")
         if state == "thinking":
             label += "." * (qb % 4)
-        d.text((COL_X0 + 4, 14), label, fill=accent, font=self._font_label, anchor="la")
+        d.text((COL_X0 + 4, 31), label, fill=accent, font=self._font_label, anchor="la")
 
         # subtitle, vertically centred in the column
         if text:
             lines = self._wrap(text, self._font_text, COL_X1 - COL_X0 - 8, max_lines=7)
             line_h = 25
             total_h = line_h * len(lines)
-            y0 = 46 + max(0, (182 - total_h) // 2)
+            y0 = 52 + max(0, (178 - total_h) // 2)
             for i, line in enumerate(lines):
                 d.text((COL_CX, y0 + i * line_h + line_h // 2), line,
                        fill=(236, 242, 250), font=self._font_text, anchor="mm")
@@ -262,7 +321,7 @@ if __name__ == "__main__":
         ("idle", 0, "", 0.5),
         ("listening", 120, "", 0.6),
         ("thinking", 0, "", 1.1),
-        ("speaking", 190, "Ahoj, jsem Nous Hermes a bydlím v displeji.", 0.4),
+        ("speaking", 190, "Ahoj, jsem Íris a bydlím v displeji.", 0.4),
         ("speaking", 60, "Jak ti můžu pomoct?", 1.0),
     ]
     for i, (st, lv, tx, t) in enumerate(samples):

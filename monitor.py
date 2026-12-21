@@ -556,27 +556,15 @@ class DashboardRenderer:
         draw.rounded_rectangle([x, y, x + fill_w, y + h], radius=3, fill=color_fg)
 
 
-def dirty_rects(prev: Image.Image, cur: Image.Image, cell: int = 16, max_ratio: float = 0.45):
-    """Rectangles covering the pixels that changed between two frames.
-
-    None  -> caller should send the whole frame
-    []    -> nothing changed
-    """
-    if np is None:
-        return None
-    a = np.asarray(prev.convert("RGB"))
-    b = np.asarray(cur.convert("RGB"))
-    mask = np.any(a != b, axis=2)
-    if not mask.any():
-        return []
+def _rects_for_mask(mask, cell: int, max_ratio: float):
+    """Row-span merged rects covering `mask`; None when coverage exceeds max_ratio."""
     H, W = mask.shape
     gy, gx = (H + cell - 1) // cell, (W + cell - 1) // cell
     padded = np.zeros((gy * cell, gx * cell), dtype=bool)
     padded[:H, :W] = mask
     cells = padded.reshape(gy, cell, gx, cell).any(axis=(1, 3))
     if cells.mean() > max_ratio:
-        return [(0, 0, W - 1, H - 1)]
-
+        return None
     rects = []
     open_spans = {}
     for r in range(gy):
@@ -598,9 +586,35 @@ def dirty_rects(prev: Image.Image, cur: Image.Image, cell: int = 16, max_ratio: 
     for s, start in open_spans.items():
         rects.append((s[0] * cell, start * cell,
                       min(W, (s[1] + 1) * cell) - 1, H - 1))
+    return rects
+
+
+def dirty_rects(prev: Image.Image, cur: Image.Image, cell: int = 16, max_ratio: float = 0.60):
+    """Rectangles covering the pixels that changed between two frames.
+
+    None  -> caller should send the whole frame
+    []    -> nothing changed
+    """
+    if np is None:
+        return None
+    a = np.asarray(prev.convert("RGB"))
+    b = np.asarray(cur.convert("RGB"))
+    mask = np.any(a != b, axis=2)
+    if not mask.any():
+        return []
+    H, W = mask.shape
+    rects = _rects_for_mask(mask, cell, max_ratio)
+    if rects is None:
+        return [(0, 0, W - 1, H - 1)]
     if not rects:
         return [(0, 0, W - 1, H - 1)]
     if len(rects) > 10:
+        # fragmented fine pass (a pose/art swap, per-glyph text changes):
+        # retry on a 3x coarser grid before falling back to one bbox, so a big
+        # contiguous change stays a partial rectangle instead of a full frame.
+        coarse = _rects_for_mask(mask, cell * 3, 0.85)
+        if coarse is not None and 0 < len(coarse) <= 10:
+            return coarse
         x0 = min(r[0] for r in rects); y0 = min(r[1] for r in rects)
         x1 = max(r[2] for r in rects); y1 = max(r[3] for r in rects)
         if (x1 - x0 + 1) * (y1 - y0 + 1) > 0.6 * W * H:
