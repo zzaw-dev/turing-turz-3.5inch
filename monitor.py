@@ -626,6 +626,7 @@ def dirty_rects(prev: Image.Image, cur: Image.Image, cell: int = 16, max_ratio: 
 CONTROL_SOCKET = os.environ.get("TURZX_SOCKET", "/run/turzx.sock")
 CHARACTER_INTERVAL = float(os.environ.get("TURZX_CHAR_INTERVAL", "0.08"))
 CHARACTER_STATES = ("idle", "listening", "thinking", "speaking")
+CHARACTER_MOODS = ("neutral", "angry", "surprised", "wonder", "joy", "excited")
 
 
 class PanelControl:
@@ -642,14 +643,16 @@ class PanelControl:
         self.state = "idle"
         self.level = 0
         self.text = ""
+        self.mood = "neutral"
 
     def snapshot(self):
         with self.lock:
-            return self.mode, self.state, self.level, self.text
+            return self.mode, self.state, self.level, self.text, self.mood
 
     def status(self):
-        mode, state, level, text = self.snapshot()
-        return json.dumps({"mode": mode, "state": state, "level": level, "text": text},
+        mode, state, level, text, mood = self.snapshot()
+        return json.dumps({"mode": mode, "state": state, "level": level,
+                           "text": text, "mood": mood},
                           ensure_ascii=False)
 
     def apply(self, line: str) -> str:
@@ -661,7 +664,8 @@ class PanelControl:
         with self.lock:
             if cmd == "status":
                 return json.dumps({"mode": self.mode, "state": self.state,
-                                   "level": self.level, "text": self.text},
+                                   "level": self.level, "text": self.text,
+                                   "mood": self.mood},
                                   ensure_ascii=False)
             if cmd == "char":
                 what = arg.lower()
@@ -670,6 +674,7 @@ class PanelControl:
                     self.state = "idle"
                     self.level = 0
                     self.text = ""
+                    self.mood = "neutral"
                 elif what in ("off", "stop", "0", "dashboard"):
                     self.mode = "dashboard"
                 elif what == "toggle":
@@ -680,6 +685,7 @@ class PanelControl:
                         self.state = "idle"
                         self.level = 0
                         self.text = ""
+                        self.mood = "neutral"
                 else:
                     return "ERR usage: char on|off|toggle"
                 return f"OK mode={self.mode}"
@@ -699,6 +705,11 @@ class PanelControl:
             if cmd == "say":
                 self.text = arg[:400]
                 return f"OK say={len(self.text)}"
+            if cmd == "mood":
+                if arg not in CHARACTER_MOODS:
+                    return f"ERR usage: mood {'|'.join(CHARACTER_MOODS)}"
+                self.mood = arg
+                return f"OK mood={self.mood}"
             return f"ERR unknown command: {cmd}"
 
 
@@ -796,12 +807,13 @@ def main():
                 prev_mode = None
                 char_t0 = None
                 while True:
-                    mode, cstate, clevel, ctext = ctl.snapshot()
+                    mode, cstate, clevel, ctext, cmood = ctl.snapshot()
                     if mode == "character" and char_renderer is not None:
                         if char_t0 is None:
                             char_t0 = time.monotonic()
                         img = char_renderer.render(cstate, clevel, ctext,
-                                                   time.monotonic() - char_t0)
+                                                   time.monotonic() - char_t0,
+                                                   mood=cmood)
                         target = max(0.03, CHARACTER_INTERVAL)
                     else:
                         char_t0 = None

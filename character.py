@@ -6,16 +6,27 @@ from the black-on-white emblem source by assets/make_mascot.py.  She sits on
 the left of the 480x320 landscape frame; the right column carries her name, the
 status label, the wrapped subtitle, a waveform driven by `level` and a hint.
 
-Poses (one per interaction state) come from the same master art:
-  idle       full figure, facing right
-  listening  head close-up (leaning toward the text)
-  thinking   head close-up, mirrored + tilted back (she looks away)
-  speaking   head + collar close-up
-Expression animation is applied to the master before posing: the visible eye
-is squashed (half / closed) for blinks and the mouth line is replaced by a
-white open-mouth outline whose size follows `level` while speaking.  A blink or
-mouth change only dirties the few pixels of that feature, so the animation is
-cheap on the ~120 KB/s USB link; only a state (pose) change redraws the art.
+Two views, both head close-ups so the framing stays consistent:
+  side   the drawn 3/4 profile (idle, listening -- tilted +4 deg while listening)
+  front  a symmetric face built by mirroring the left half of the profile
+         around x=302 (two eyes, two headphone cups, centered mouth)
+         (thinking, speaking)
+
+Expression animation is applied to the view's master before posing:
+  * blink: the eye(s) are squashed (half 0.58, closed 0.16); happy closes them
+    into an upward arc;
+  * mouth: the closed line is swapped for a white outline whose shape follows
+    the expression (open 1..3 sized by speech level, smile, big smile, small/big
+    "o", frown, gritted teeth);
+  * blush: two pink cheek ovals;
+  * mood decals (accent colour, drawn over the frame): anger vein, exclamation
+    marks, twinkling stars.
+Moods (naštvání / překvapení / udivení / radost / nadšení) override the eyes,
+mouth, blush, decal and UI accent colour; `mood neutral` returns to normal.
+
+A blink or mouth change only dirties the few pixels of that feature, so the
+animation is cheap on the ~120 KB/s USB link; only a state (pose) change
+redraws the art (~68 KiB, ~0.6 s).
 """
 
 import math
@@ -30,8 +41,7 @@ ASSET_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           "assets", "hermes_mascot.png")
 
 # left art area (x0, y0, x1, y1) and its centre -- kept compact on purpose:
-# a ~164x212 sprite is ~68 KiB per full redraw (~0.6 s at ~120 KiB/s) instead
-# of ~190 KiB (~1.6 s) at 236x300, so pose changes feel snappy.
+# a ~164x212 sprite is ~68 KiB per full redraw (~0.6 s at ~120 KiB/s).
 AREA_X0, AREA_Y0, AREA_X1, AREA_Y1 = 4, 6, 176, 310
 AREA_CX = (AREA_X0 + AREA_X1) // 2
 AREA_CY = (AREA_Y0 + AREA_Y1) // 2
@@ -43,6 +53,7 @@ COL_CX = (COL_X0 + COL_X1) // 2
 GLOW_STEP = {"idle": 0.45, "speaking": 0.30, "listening": 0.30, "thinking": 0.25}
 BAR_STEP = 0.22
 EXPR_STEP = 0.12          # blink / mouth clock
+DECAL_STEP = 0.25         # mood decal clock
 
 STATES = ("idle", "listening", "thinking", "speaking")
 
@@ -62,25 +73,71 @@ LABEL_CS = {
     "speaking": "MLUVÍM",
 }
 
-# Anchors in master-asset pixels (474x600).
-ANCHOR_EAR = (181.5, 176.0)     # headphone ear cup centre
-ANCHOR_MOUTH = (301.0, 246.0)   # her mouth
+# ---- geometry in master pixels (full asset 474x600) -------------------------
+# side 3/4 view features
+SIDE_EYE = (259, 170, 297, 202)
+SIDE_MOUTH_BOX = (289, 236, 314, 252)
+SIDE_MOUTH_C = (301, 245)
+SIDE_CHEEKS = [(272, 214, 9, 5)]
+SIDE_EAR = (181.5, 176.0)
+SIDE_CROP = (118, 28, 348, 315)
 
-# Face features in master-asset pixels (measured on a 4x zoomed crop).
-EYE_BOX = (259, 170, 297, 202)      # the visible eye incl. lashes
-MOUTH_BOX = (289, 236, 314, 252)    # closed mouth line
-MOUTH_CENTER = (301, 245)
+# front view: left half of the profile mirrored around x = FRONT_CX
+FRONT_CX, FRONT_L = 302, 151
+FRONT_Y0, FRONT_Y1 = 20, 330
+FRONT_EYES = [(108, 150, 146, 182), (156, 150, 194, 182)]
+FRONT_MOUTH_BOX = (138, 216, 163, 232)
+FRONT_MOUTH_C = (150, 225)
+FRONT_CHEEKS = [(88, 196, 8, 4.5), (212, 196, 8, 4.5)]
+FRONT_EAR_L = (30.5, 156.0)       # her right ear cup (viewer's left)
+FRONT_MOUTH_ANCHOR = (150.0, 225.0)
+
+VIEW_FEATURES = {
+    "side":  dict(eyes=[SIDE_EYE], mouth_box=SIDE_MOUTH_BOX, mouth_c=SIDE_MOUTH_C,
+                  cheeks=SIDE_CHEEKS),
+    "front": dict(eyes=FRONT_EYES, mouth_box=FRONT_MOUTH_BOX, mouth_c=FRONT_MOUTH_C,
+                  cheeks=FRONT_CHEEKS),
+}
+
+# view pose: crop box in that view's master, panel size limits, vertical nudge
+VIEW_POSES = {
+    "side":  dict(box=SIDE_CROP, max_h=212, max_w=164, dy=0),
+    "front": dict(box=None, max_h=212, max_w=164, dy=5),
+}
+
+# state -> (view, rotation, anchor in that view's master coords)
+STATE_POSE = {
+    "idle":      ("side",  0.0, SIDE_EAR),
+    "listening": ("side",  4.0, SIDE_EAR),
+    "thinking":  ("front", 0.0, FRONT_EAR_L),
+    "speaking":  ("front", 0.0, FRONT_MOUTH_ANCHOR),
+}
+
 BLINK_SQUASH = {"half": 0.58, "closed": 0.16}
 BLINK_CYCLE = {"idle": 3.6, "listening": 4.6, "thinking": 2.8, "speaking": 3.0}
 
-# Per-state pose: optional crop box (master pixels), horizontal mirror,
-# rotation (deg, PIL CCW), panel size limits and the glow anchor.  Crops keep
-# the whole head inside the frame and avoid the digit columns / shield text.
-POSES = {
-    "idle":      dict(box=None,                flip=False, rot=0.0,  max_h=212, max_w=164, anchor=ANCHOR_EAR),
-    "listening": dict(box=(118, 28, 348, 315), flip=False, rot=4.0,  max_h=212, max_w=164, anchor=ANCHOR_EAR),
-    "thinking":  dict(box=(118, 28, 348, 315), flip=True,  rot=-7.0, max_h=204, max_w=164, anchor=ANCHOR_EAR),
-    "speaking":  dict(box=(118, 28, 348, 342), flip=False, rot=-2.0, max_h=212, max_w=164, anchor=ANCHOR_MOUTH),
+# mood table: eye/mouth overrides, blush, decal, accent colour
+MOODS = {
+    "neutral":   dict(eye=None,    mouth=None,       blush=False, decal=None,
+                      accent=None),
+    "angry":     dict(eye="half",  mouth="teeth",    blush=False, decal="vein",
+                      accent=(255, 96, 96)),
+    "surprised": dict(eye="open",  mouth="o_big",    blush=False, decal="exclaim",
+                      accent=(255, 210, 90)),
+    "wonder":    dict(eye="open",  mouth="o_small",  blush=False, decal="stars1",
+                      accent=(180, 155, 255)),
+    "joy":       dict(eye="happy", mouth="smile",    blush=True,  decal="stars2",
+                      accent=(255, 150, 200)),
+    "excited":   dict(eye="happy", mouth="smile_big", blush=True, decal="stars4",
+                      accent=(255, 180, 70)),
+}
+MOOD_NAMES = tuple(MOODS.keys())
+
+STAR_LAYOUT = {
+    "stars1": [(0.16, 0.20, 5, 0.0), (0.86, 0.30, 4, 1.5)],
+    "stars2": [(0.14, 0.18, 5, 0.0), (0.88, 0.22, 6, 1.1), (0.80, 0.72, 4, 2.2)],
+    "stars4": [(0.14, 0.18, 5, 0.0), (0.88, 0.22, 6, 1.1), (0.80, 0.72, 4, 2.2),
+               (0.10, 0.52, 5, 0.7), (0.92, 0.56, 4, 1.9)],
 }
 
 FONT_CANDIDATES = (
@@ -88,6 +145,8 @@ FONT_CANDIDATES = (
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
 )
+
+WHITE = (255, 255, 255, 255)
 
 
 def _find_font():
@@ -115,6 +174,16 @@ def _resample(name, fallback):
     return getattr(getattr(Image, "Resampling", Image), name, fallback)
 
 
+def _make_front_master(master):
+    """Symmetric front view: mirror the left half of the 3/4 profile."""
+    left = master.crop((FRONT_CX - FRONT_L, FRONT_Y0, FRONT_CX, FRONT_Y1))
+    right = left.transpose(Image.FLIP_LEFT_RIGHT)
+    out = Image.new("RGBA", (2 * FRONT_L, FRONT_Y1 - FRONT_Y0), (0, 0, 0, 0))
+    out.paste(left, (0, 0))
+    out.paste(right, (FRONT_L, 0))
+    return out
+
+
 class CharacterRenderer:
     def __init__(self, width=WIDTH, height=HEIGHT):
         self.width = width
@@ -124,7 +193,8 @@ class CharacterRenderer:
         self._font_label = _load_font(12)
         self._font_hint = _load_font(10)
         self._bg = self._make_background()
-        self._master = Image.open(ASSET_PATH).convert("RGBA")
+        master = Image.open(ASSET_PATH).convert("RGBA")
+        self._masters = {"side": master, "front": _make_front_master(master)}
         self._variants = {}
         self._poses = {}
         self._glow_r = 34
@@ -142,56 +212,94 @@ class CharacterRenderer:
                 px[x, y] = row_color
         return img
 
-    def _variant(self, eye, mouth):
-        """Master art with the expression applied (cached)."""
-        key = (eye, mouth)
+    # ------------------------------------------------------------- expressions
+    def _draw_mouth(self, d, mode, cx, cy):
+        if mode.startswith("open"):
+            n = int(mode[4:])
+            hw = 5.5 + n * 1.2
+            hh = 1.0 + n * 2.2
+            d.ellipse([cx - hw, cy - hh, cx + hw, cy + hh],
+                      outline=WHITE, width=2)
+        elif mode == "smile":
+            d.arc([cx - 8, cy - 7, cx + 8, cy + 5], start=20, end=160,
+                  fill=WHITE, width=3)
+        elif mode == "smile_big":
+            d.arc([cx - 10, cy - 9, cx + 10, cy + 7], start=15, end=165,
+                  fill=WHITE, width=3)
+        elif mode == "o_small":
+            d.ellipse([cx - 4, cy - 4, cx + 4, cy + 4], outline=WHITE, width=2)
+        elif mode == "o_big":
+            d.ellipse([cx - 6, cy - 7, cx + 6, cy + 7], outline=WHITE, width=3)
+        elif mode == "frown":
+            d.arc([cx - 8, cy - 1, cx + 8, cy + 11], start=200, end=340,
+                  fill=WHITE, width=3)
+        elif mode == "teeth":
+            d.rounded_rectangle([cx - 8, cy - 3, cx + 8, cy + 3], radius=2,
+                                outline=WHITE, width=2)
+            d.line([(cx, cy - 3), (cx, cy + 3)], fill=WHITE, width=1)
+            d.line([(cx - 4, cy - 3), (cx - 4, cy + 3)], fill=WHITE, width=1)
+            d.line([(cx + 4, cy - 3), (cx + 4, cy + 3)], fill=WHITE, width=1)
+
+    def _variant(self, view, eye, mouth, blush):
+        """View master with the expression applied (cached)."""
+        key = (view, eye, mouth, blush)
         img = self._variants.get(key)
         if img is not None:
             return img
-        img = self._master.copy()
+        img = self._masters[view].copy()
+        feat = VIEW_FEATURES[view]
+        d = ImageDraw.Draw(img)
 
-        if eye != "open":
-            x0, y0, x1, y1 = EYE_BOX
-            patch = img.crop((x0, y0, x1, y1))
-            img.paste(Image.new("RGBA", patch.size, (0, 0, 0, 0)), (x0, y0))
-            ph = max(2, int(round(patch.height * BLINK_SQUASH[eye])))
-            small = patch.resize((patch.width, ph), _resample("LANCZOS", 1))
-            cy = (y0 + y1) // 2
-            img.paste(small, (x0, cy - ph // 2), small)
+        for (x0, y0, x1, y1) in feat["eyes"]:
+            if eye in BLINK_SQUASH:
+                patch = img.crop((x0, y0, x1, y1))
+                img.paste(Image.new("RGBA", patch.size, (0, 0, 0, 0)), (x0, y0))
+                ph = max(2, int(round(patch.height * BLINK_SQUASH[eye])))
+                small = patch.resize((patch.width, ph), _resample("LANCZOS", 1))
+                cy = (y0 + y1) // 2
+                img.paste(small, (x0, cy - ph // 2), small)
+                d = ImageDraw.Draw(img)
+            elif eye == "happy":
+                img.paste(Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 0)),
+                          (x0, y0))
+                d = ImageDraw.Draw(img)
+                cy = (y0 + y1) // 2
+                d.arc([x0 + 2, cy - 7, x1 - 2, cy + 7], start=200, end=340,
+                      fill=WHITE, width=3)
 
-        if mouth > 0:
-            x0, y0, x1, y1 = MOUTH_BOX
-            img.paste(Image.new("RGBA", (x1 - x0, y1 - y0), (0, 0, 0, 0)), (x0, y0))
+        if mouth and mouth != "line":
+            mx0, my0, mx1, my1 = feat["mouth_box"]
+            img.paste(Image.new("RGBA", (mx1 - mx0, my1 - my0), (0, 0, 0, 0)),
+                      (mx0, my0))
             d = ImageDraw.Draw(img)
-            cx, cy = MOUTH_CENTER
-            hw = 5.5 + mouth * 1.2
-            hh = 1.0 + mouth * 2.2
-            d.ellipse([cx - hw, cy - hh, cx + hw, cy + hh],
-                      outline=(255, 255, 255, 255), width=2)
+            self._draw_mouth(d, mouth, *feat["mouth_c"])
 
-        if len(self._variants) > 12:
+        if blush:
+            d = ImageDraw.Draw(img)
+            for (cx, cy, hw, hh) in feat["cheeks"]:
+                d.ellipse([cx - hw, cy - hh, cx + hw, cy + hh],
+                          fill=(255, 160, 185, 185))
+
+        if len(self._variants) > 14:
             self._variants.pop(next(iter(self._variants)))
         self._variants[key] = img
         return img
 
-    def _pose(self, state, eye="open", mouth=0):
-        """Build (or fetch) the posed sprite and its glow centre in frame px."""
-        key = (state, eye, mouth)
+    def _pose(self, state, eye="open", mouth="line", blush=False):
+        """Build (or fetch) the posed sprite, glow centre and sprite box."""
+        key = (state, eye, mouth, blush)
         cached = self._poses.get(key)
         if cached is not None:
             return cached
-        spec = POSES[state]
-        img = self._variant(eye, mouth)
-        ax, ay = spec["anchor"]
+        view, ang, anchor = STATE_POSE[state]
+        spec = VIEW_POSES[view]
+        img = self._variant(view, eye, mouth, blush)
+        ax, ay = anchor
         if spec["box"]:
             bx0, by0, bx1, by1 = spec["box"]
             img = img.crop((bx0, by0, bx1, by1))
             ax -= bx0
             ay -= by0
-        if spec["flip"]:
-            img = img.transpose(Image.FLIP_LEFT_RIGHT)
-            ax = img.width - ax
-        ang = spec["rot"]
         if ang:
             w, h = img.size
             t = math.radians(ang)
@@ -208,16 +316,20 @@ class CharacterRenderer:
         ax *= scale
         ay *= scale
         px0 = AREA_CX - nw // 2
-        py0 = AREA_CY - nh // 2
-        result = (img, px0, py0, (int(round(px0 + ax)), int(round(py0 + ay))))
-        if len(self._poses) > 20:
+        py0 = AREA_CY - nh // 2 + spec.get("dy", 0)
+        result = (img, px0, py0, (int(round(px0 + ax)), int(round(py0 + ay))),
+                  (px0, py0, nw, nh))
+        if len(self._poses) > 24:
             self._poses.pop(next(iter(self._poses)))
         self._poses[key] = result
         return result
 
     @staticmethod
-    def _expression(state, t, level_q):
-        """Eye + mouth variant for this moment (quantised clock)."""
+    def _expression(state, t, level_q, mood):
+        """Eye / mouth / blush for this moment (quantised clock)."""
+        m = MOODS.get(mood, MOODS["neutral"])
+        if m["eye"] is not None:
+            return m["eye"], m["mouth"] or "line", m["blush"]
         te = int(t / EXPR_STEP) * EXPR_STEP
         cycle = BLINK_CYCLE[state]
         phase = te % cycle
@@ -231,10 +343,10 @@ class CharacterRenderer:
             eye = "half"
         else:
             eye = "open"
-        mouth = 0
+        mouth = "line"
         if state == "speaking" and level_q >= 24:
-            mouth = 1 if level_q < 96 else (2 if level_q < 168 else 3)
-        return eye, mouth
+            mouth = "open1" if level_q < 96 else ("open2" if level_q < 168 else "open3")
+        return eye, mouth, False
 
     # --------------------------------------------------------------- drawing
     @staticmethod
@@ -258,14 +370,14 @@ class CharacterRenderer:
             lines[-1] = lines[-1].rstrip() + "…"
         return lines
 
-    def _draw_glow(self, img, state, center, tq, level):
+    def _draw_glow(self, img, state, center, tq, level, accent):
         cx, cy = center
         R = self._glow_r
         cx = max(R, min(self.width - R, cx))
         cy = max(R, min(self.height - R, cy))
         ov = Image.new("RGBA", (2 * R, 2 * R), (0, 0, 0, 0))
         d = ImageDraw.Draw(ov)
-        a = ACCENT.get(state, ACCENT["idle"])
+        a = accent
 
         def ring(radius):
             return (R - radius, R - radius, R + radius, R + radius)
@@ -288,21 +400,60 @@ class CharacterRenderer:
             px = R + rr * math.cos(ang)
             py = R + rr * math.sin(ang)
             d.ellipse((px - 3, py - 3, px + 3, py + 3), fill=a + (240,))
-        else:  # speaking
+        else:  # speaking (front view: keep the ring snug around the mouth)
             lv = max(0, min(255, level)) / 255.0
-            rr = 16 + 4 * lv
-            d.ellipse(ring(rr), outline=a + (int(80 + 140 * lv),), width=2)
+            rr = 9 + 3 * lv
+            d.ellipse(ring(rr), outline=a + (int(70 + 130 * lv),), width=2)
 
         img.paste(ov, (cx - R, cy - R), ov)
 
-    def _draw_bars(self, img, state, tqb, level):
+    def _draw_decal(self, img, decal, box, td, accent):
+        """Mood symbol overlays (accent colour): vein, exclamation, stars."""
+        if not decal:
+            return
+        x0, y0, w, h = box
+        d = ImageDraw.Draw(img)
+
+        if decal == "vein":
+            cx, cy = x0 + w - 16, y0 + 24
+            pulse = 0.5 + 0.5 * math.sin(td * 8.0)
+            r = 7 + 2 * pulse
+            alpha = int(190 + 60 * pulse)
+            for sx, sy, a0, a1 in ((-1, -1, 0, 90), (1, -1, 90, 180),
+                                   (1, 1, 180, 270), (-1, 1, 270, 360)):
+                bx, by = cx + sx * 4, cy + sy * 4
+                d.arc([bx - r, by - r, bx + r, by + r], start=a0, end=a1,
+                      fill=accent + (alpha,), width=2)
+        elif decal == "exclaim":
+            pulse = 0.5 + 0.5 * math.sin(td * 9.0)
+            dy = -1 if pulse > 0.5 else 0
+            for fx in (0.13, 0.87):
+                cx = x0 + int(w * fx)
+                cy = y0 + 12 + dy
+                d.line([(cx, cy), (cx, cy + 9)], fill=accent + (240,), width=3)
+                d.ellipse([cx - 2, cy + 13, cx + 2, cy + 17],
+                          fill=accent + (240,))
+        elif decal in STAR_LAYOUT:
+            for (fx, fy, size, phase) in STAR_LAYOUT[decal]:
+                k = 0.5 + 0.5 * math.sin(td * 5.0 + phase)
+                r = max(2.0, size * (0.55 + 0.75 * k))
+                alpha = int(110 + 130 * k)
+                cx = x0 + fx * w
+                cy = y0 + fy * h
+                q = r * 0.28
+                pts = [(cx, cy - r), (cx + q, cy - q), (cx + r, cy),
+                       (cx + q, cy + q), (cx, cy + r), (cx - q, cy + q),
+                       (cx - r, cy), (cx - q, cy - q)]
+                d.polygon(pts, fill=accent + (alpha,))
+
+    def _draw_bars(self, img, state, tqb, level, accent):
         n, bw, gap = 12, 7, 7
         base_y = 288
         max_h = 26
         total = n * bw + (n - 1) * gap
         x0 = COL_CX - total // 2
         d = ImageDraw.Draw(img)
-        a = ACCENT.get(state, ACCENT["idle"])
+        a = accent
         if state in ("speaking", "listening") and level > 4:
             amp = max(0, min(255, level)) / 255.0
             for i in range(n):
@@ -319,36 +470,42 @@ class CharacterRenderer:
                                      x0 + i * (bw + gap) + bw, base_y],
                                     radius=1, fill=dim)
 
-    def render(self, state="idle", level=0, text="", t=0.0):
+    def render(self, state="idle", level=0, text="", t=0.0, mood="neutral"):
         """Build one 480x320 frame.
 
         state : idle | listening | thinking | speaking
         level : 0..255 audio amplitude (waveform/VU / mouth / speech ring)
         text  : subtitle text
         t     : seconds since character mode started (drives animation)
+        mood  : neutral | angry | surprised | wonder | joy | excited
         """
         if state not in STATES:
             state = "idle"
+        if mood not in MOODS:
+            mood = "neutral"
         level = max(0, min(255, int(level)))
         text = (text or "").strip()
 
         gstep = GLOW_STEP[state]
         qg = int(t / gstep)
         qb = int(t / BAR_STEP)
+        qd = int(t / DECAL_STEP)
         lq = (level // 24) * 24 if state in ("speaking", "listening") else 0
-        eye, mouth = self._expression(state, t, lq)
-        key = (state, eye, mouth, lq, text, qg, qb)
+        eye, mouth, blush = self._expression(state, t, lq, mood)
+        m = MOODS[mood]
+        accent = m["accent"] or ACCENT.get(state, ACCENT["idle"])
+        key = (state, eye, mouth, blush, lq, text, qg, qb, qd, mood)
         cached = self._frame_cache.get(key)
         if cached is not None:
             return cached
 
         img = self._bg.copy()
-        sprite, px0, py0, glow_at = self._pose(state, eye, mouth)
+        sprite, px0, py0, glow_at, box = self._pose(state, eye, mouth, blush)
         img.paste(sprite, (px0, py0), sprite)
-        self._draw_glow(img, state, glow_at, qg * gstep, lq)
+        self._draw_glow(img, state, glow_at, qg * gstep, lq, accent)
+        self._draw_decal(img, m["decal"], box, qd * DECAL_STEP, accent)
 
         d = ImageDraw.Draw(img)
-        accent = ACCENT.get(state, ACCENT["idle"])
 
         # column divider
         d.line([(COL_X0 - 4, 14), (COL_X0 - 4, 300)], fill=(30, 44, 62), width=1)
@@ -370,7 +527,7 @@ class CharacterRenderer:
                 d.text((COL_CX, y0 + i * line_h + line_h // 2), line,
                        fill=(236, 242, 250), font=self._font_text, anchor="mm")
 
-        self._draw_bars(img, state, qb * BAR_STEP, lq)
+        self._draw_bars(img, state, qb * BAR_STEP, lq, accent)
 
         d.text((COL_CX, 307), "SUPER+SHIFT+V = mluvit",
                fill=(70, 88, 110), font=self._font_hint, anchor="mm")
@@ -382,20 +539,23 @@ class CharacterRenderer:
 
 
 if __name__ == "__main__":
-    # Offline preview: python3 character.py out_dir
+    # Offline preview: python3 character.py out_dir [mood]
     import sys
 
     out = sys.argv[1] if len(sys.argv) > 1 else "."
     os.makedirs(out, exist_ok=True)
     r = CharacterRenderer()
     samples = [
-        ("idle", 0, "", 0.5),
-        ("listening", 120, "", 0.6),
-        ("thinking", 0, "", 1.1),
-        ("speaking", 200, "Ahoj, jsem Íris a bydlím v displeji.", 0.4),
-        ("speaking", 60, "Jak ti můžu pomoct?", 1.0),
+        ("idle", 0, "", 0.5, "neutral"),
+        ("listening", 120, "", 0.6, "neutral"),
+        ("thinking", 0, "", 1.1, "neutral"),
+        ("speaking", 200, "Ahoj, jsem Íris a bydlím v displeji.", 0.4, "neutral"),
+        ("speaking", 60, "Jak ti můžu pomoct?", 1.0, "neutral"),
     ]
-    for i, (st, lv, tx, t) in enumerate(samples):
-        p = os.path.join(out, f"char_{i}_{st}.png")
-        r.render(st, lv, tx, t).save(p)
+    for mood in ("angry", "surprised", "wonder", "joy", "excited"):
+        samples.append(("speaking", 120, "", 0.5, mood))
+        samples.append(("idle", 0, "", 0.5, mood))
+    for i, (st, lv, tx, t, mood) in enumerate(samples):
+        p = os.path.join(out, f"char_{i:02d}_{st}_{mood}.png")
+        r.render(st, lv, tx, t, mood=mood).save(p)
         print(p)

@@ -235,27 +235,34 @@ emblem source: ink → alpha, the Debian swirl logo and the spiral medallion are
 cut out (the medallion becomes an "Í" monogram ring), the headphone spiral
 becomes a speaker-driver motif, and the shield caption reads `ÍRIS`.
 
-Every interaction state shows her from a different angle — full figure while
-idle, a head close-up facing the text while listening, the same close-up
-mirrored and tilted away while thinking, head-and-collar while speaking (whole
-head in frame, no cropped crown) — and a glow effect is anchored to the drawing
-(rings around the headphone ear cup while listening, a speech ring at the mouth
-while speaking). Poses are crops/mirror/rotations of the same master art, so no
-extra art files are needed. The art is kept compact (164x212 on the left,
-text column widened to 290 px) because every pose swap redraws it: ~68 KiB
-(~0.6 s) instead of ~190 KiB (~1.6 s) at 236x300.
+Two head close-ups at the same scale (no distant full-figure view, so the
+framing never jumps): the drawn 3/4 profile ("side") for idle and listening
+(tilted +4°), and a symmetric front face ("front", built by mirroring the left
+half of the profile around x=302 in the master) for thinking and speaking.
 
-On top of the poses there is expression animation applied to the master art
-before posing: the visible eye is squashed for blinking (open → half → closed,
-every ~3–4.6 s depending on state; thinking keeps half-lidded eyes) and the
-closed mouth line is swapped for a white open-mouth outline in four sizes
-driven by the speech level while talking. Because only the eye or mouth region
-changes, a blink or a mouth frame is 1–3 KiB on the wire. Animation ticks are
-quantised (0.12 s expression, 0.22–0.45 s glow/bars): idle ~16 KiB/s, thinking
-~11 KiB/s, speaking ~50 KiB/s; a pose change is one partial redraw (~190 KiB,
-~1.5 s). `monitor.py` remains the only writer on the serial port: it listens on
-a Unix socket (`TURZX_SOCKET`, mode `0666`, so no root is needed to talk to it)
-and swaps which renderer feeds the frame loop.
+Expression animation is applied to the view's master before posing:
+- blink: eyes squashed (half 0.58, closed 0.16), happy closes them into an
+  upward arc; per-state cycle 2.8–4.6 s, thinking stays half-lidded;
+- mouth: closed line swapped for a white outline — open sizes 1–3 from the
+  speech `level` while speaking, or smile / big smile / small & big "o" /
+  frown / gritted teeth for moods;
+- blush: two pink cheek ovals; mood decals drawn over the frame in the accent
+  colour: anger vein, exclamation marks, twinkling stars.
+
+Moods (`turzx-char mood neutral|angry|surprised|wonder|joy|excited`) override
+eyes, mouth, blush, decal and UI accent: angry = narrowed eyes, gritted teeth,
+red vein; surprised = big "o", exclamation marks; wonder = small "o", two
+stars; joy = happy arc eyes, smile, blush, stars; excited = big smile, blush,
+five twinkling stars. `iris-talk` picks a mood per answer from punctuation
+(bang -> joy/excited, question mark -> wonder) and resets it when listening.
+
+Only the changed rectangles are sent: idle ~11 KiB/s, thinking ~10 KiB/s,
+listening ~16 KiB/s, speaking ~48 KiB/s, sparkle moods ~29 KiB/s. Pose changes:
+listening->thinking and speaking->idle swap the view (~85–100 KiB, ~0.7 s);
+thinking->speaking is the same view, just a new expression (~19 KiB).
+`monitor.py` remains the only writer on the serial port: it listens on a Unix
+socket (`TURZX_SOCKET`, mode `0666`, so no root is needed to talk to it) and
+swaps which renderer feeds the frame loop.
 
 ```bash
 turzx-char status                 # {"mode": "dashboard", ...}
@@ -264,7 +271,8 @@ turzx-char on | off
 turzx-char state listening        # idle | listening | thinking | speaking
 turzx-char level 180              # mouth amplitude 0..255 while speaking
 turzx-char say "Ahoj, jak se máš?"   # subtitle (empty string clears)
-turzx-char demo                   # quick tour through all states
+turzx-char mood joy               # neutral|angry|surprised|wonder|joy|excited
+turzx-char demo                   # quick tour through all states + moods
 ```
 
 Line protocol on the socket: `status`, `char on|off|toggle`, `state <s>`,
