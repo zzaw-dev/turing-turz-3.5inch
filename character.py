@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Sprite renderer for the TURZX 3.5" panel: a small speaking character.
+"""Sprite renderer for the TURZX 3.5" panel: the Nous Hermes mascot emblem.
 
-Rendered at 480x320 (landscape), same geometry as the dashboard so the panel
-keeps its orientation.  Everything is drawn procedurally with PIL, no assets:
-a mint blob with two glowing antennae, eyes that blink, a mouth whose height
-follows the TTS amplitude, plus a status label and a wrapped subtitle.
+The art is a black-on-white emblem (assets/hermes_mascot.png: white ink with
+alpha on transparent, produced by assets/make_mascot.py).  It sits on the left
+of the 480x320 landscape frame (300 px tall); the right column carries the
+status label, the wrapped subtitle, a waveform driven by `level` and a hint.
 
-The main loop in monitor.py diffs consecutive frames and only sends the
-changed rectangles, so an idle frame costs ~1 KiB and even a blink stays in
-the low kilobytes -- well inside the ~120 KB/s USB budget.
+Animation is quantised on purpose: the USB link is ~120 KB/s and the frame loop
+sends only changed rectangles, so the glow rings tick every 0.3-0.45 s and the
+waveform every 0.22 s.  Between ticks frames are identical and cost zero bytes.
 """
 
 import math
@@ -19,10 +19,19 @@ from PIL import Image, ImageDraw, ImageFont
 WIDTH = 480
 HEIGHT = 320
 
-# Sprite box on screen (128x128), centred horizontally.
-SPRITE_SIZE = 128
-SPRITE_X = (WIDTH - SPRITE_SIZE) // 2
-SPRITE_Y = 18
+ASSET_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "assets", "hermes_mascot.png")
+
+MASCOT_H = 300
+MASCOT_X = 4
+MASCOT_Y = 10
+
+# Right text column
+COL_X0, COL_X1 = 252, 474
+COL_CX = (COL_X0 + COL_X1) // 2
+
+GLOW_STEP = {"idle": 0.45, "speaking": 0.30, "listening": 0.30, "thinking": 0.25}
+BAR_STEP = 0.22
 
 STATES = ("idle", "listening", "thinking", "speaking")
 
@@ -34,7 +43,7 @@ ACCENT = {
 }
 
 LABEL_CS = {
-    "idle": "SPÍM",
+    "idle": "PŘIPRAVEN",
     "listening": "POSLOUCHÁM",
     "thinking": "PŘEMÝŠLÍM",
     "speaking": "MLUVÍM",
@@ -45,11 +54,6 @@ FONT_CANDIDATES = (
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
 )
-
-BODY = (214, 244, 233)
-BODY_EDGE = (120, 190, 175)
-INK = (22, 33, 43)
-CHEEK = (255, 150, 165)
 
 
 def _find_font():
@@ -77,11 +81,16 @@ class CharacterRenderer:
     def __init__(self, width=WIDTH, height=HEIGHT):
         self.width = width
         self.height = height
-        self._font_text = _load_font(22)
+        self._font_text = _load_font(18)
         self._font_label = _load_font(13)
-        self._font_hint = _load_font(11)
+        self._font_hint = _load_font(10)
         self._bg = self._make_background()
-        self._sprites = {}
+        self._sprite = self._load_sprite()
+        # swirl centre of the big Debian spiral (measured on the 457x600 asset:
+        # it lands at x=390, y=198), expressed as fractions of the sprite box
+        self._glow_c = (MASCOT_X + int(self._sprite.width * 0.853),
+                        MASCOT_Y + int(MASCOT_H * 0.330))
+        self._glow_r = 46
         self._frame_cache = {}
 
     # ---------------------------------------------------------------- helpers
@@ -96,87 +105,15 @@ class CharacterRenderer:
                 px[x, y] = row_color
         return img
 
-    def _sprite(self, state, blink, mouth, pulse):
-        """Draw (or fetch) one 128x128 sprite variant."""
-        key = (state, blink, mouth, pulse)
-        cached = self._sprites.get(key)
-        if cached is not None:
-            return cached
-
-        s = 4  # supersampling factor for smooth edges
-        size = SPRITE_SIZE * s
-        img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        d = ImageDraw.Draw(img)
-        accent = ACCENT.get(state, ACCENT["idle"])
-
-        def sc(*vals):
-            return [int(v * s) for v in vals]
-
-        # ---- antennae (drawn first, behind the body) --------------------
-        glow = 0.45 + 0.55 * (pulse / 5.0)
-        ball = _lerp(
-            tuple(int(c * 0.65) for c in accent),
-            accent,
-            glow,
-        )
-        for (x0, y0, x1, y1) in ((48, 44, 40, 20), (80, 44, 88, 20)):
-            d.line(sc(x0, y0, x1, y1), fill=_lerp(BODY_EDGE, accent, 0.35), width=3 * s)
-            r = 5
-            cx, cy = x1, y1
-            d.ellipse(sc(cx - r, cy - r, cx + r, cy + r), fill=ball)
-            if glow > 0.7 and state in ("listening", "thinking", "speaking"):
-                rr = r + 3
-                d.ellipse(
-                    sc(cx - rr, cy - rr, cx + rr, cy + rr),
-                    outline=_lerp(tuple(int(c * 0.5) for c in accent), accent, 0.5),
-                    width=s,
-                )
-
-        # ---- body -------------------------------------------------------
-        d.rounded_rectangle(
-            sc(26, 30, 102, 118),
-            radius=38 * s,
-            fill=BODY,
-            outline=BODY_EDGE,
-            width=2 * s,
-        )
-        # little feet
-        for fx in (44, 84):
-            d.ellipse(sc(fx - 10, 112, fx + 10, 126), fill=BODY, outline=BODY_EDGE, width=2 * s)
-
-        # ---- cheeks -----------------------------------------------------
-        for cx in (44, 84):
-            d.ellipse(sc(cx - 7, 82, cx + 7, 92), fill=_lerp(BODY, CHEEK, 0.55))
-
-        # ---- eyes -------------------------------------------------------
-        eye_y = 66
-        for ex in (54, 74):
-            if blink:
-                d.line(sc(ex - 7, eye_y, ex + 7, eye_y), fill=INK, width=3 * s)
-            else:
-                d.ellipse(sc(ex - 6, eye_y - 9, ex + 6, eye_y + 9), fill=INK)
-                d.ellipse(sc(ex - 2, eye_y - 6, ex + 2, eye_y - 2), fill=(255, 255, 255))
-
-        # ---- mouth ------------------------------------------------------
-        if mouth <= 0:
-            d.arc(sc(56, 86, 72, 100), start=15, end=165, fill=INK, width=3 * s)
-        else:
-            hw = 5 + min(mouth, 2)       # 6..7 px half-width at 1x
-            hh = 1.5 + mouth * 1.6       # 3..10 px half-height at 1x
-            d.ellipse(sc(64 - hw, 94 - hh, 64 + hw, 94 + hh), fill=INK)
-            d.ellipse(sc(64 - hw * 0.45, 94 + hh * 0.15,
-                         64 + hw * 0.45, 94 + hh * 0.85), fill=(220, 90, 110))
-
+    def _load_sprite(self):
+        src = Image.open(ASSET_PATH).convert("RGBA")
+        w = int(round(src.width * MASCOT_H / src.height))
         resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", 1)
-        img = img.resize((SPRITE_SIZE, SPRITE_SIZE), resample)
-        if len(self._sprites) > 240:
-            self._sprites.clear()
-        self._sprites[key] = img
-        return img
+        return src.resize((w, MASCOT_H), resample)
 
     # --------------------------------------------------------------- drawing
     @staticmethod
-    def _wrap(text, font, max_width, max_lines=4):
+    def _wrap(text, font, max_width, max_lines=7):
         words = text.split()
         lines, cur = [], ""
         for w in words:
@@ -196,11 +133,70 @@ class CharacterRenderer:
             lines[-1] = lines[-1].rstrip() + "…"
         return lines
 
+    def _draw_glow(self, img, state, tq, level):
+        cx, cy = self._glow_c
+        R = self._glow_r
+        ov = Image.new("RGBA", (2 * R, 2 * R), (0, 0, 0, 0))
+        d = ImageDraw.Draw(ov)
+        a = ACCENT.get(state, ACCENT["idle"])
+
+        def ring(radius):
+            return (R - radius, R - radius, R + radius, R + radius)
+
+        if state == "idle":
+            ph = 0.5 + 0.5 * math.sin(tq * 2.0)
+            rr = 24 + 3 * ph
+            d.ellipse(ring(rr), outline=a + (int(18 + 50 * ph),), width=2)
+        elif state == "listening":
+            for k in range(2):
+                p = (tq * 1.1 + k * 0.5) % 1.0
+                rr = 22 + p * 16
+                alpha = int(150 * (1 - p))
+                if alpha > 8:
+                    d.ellipse(ring(rr), outline=a + (alpha,), width=2)
+        elif state == "thinking":
+            rr = 24
+            d.ellipse(ring(rr), outline=a + (52,), width=1)
+            ang = tq * 5.0
+            px = R + rr * math.cos(ang)
+            py = R + rr * math.sin(ang)
+            d.ellipse((px - 4, py - 4, px + 4, py + 4), fill=a + (240,))
+        else:  # speaking
+            lv = max(0, min(255, level)) / 255.0
+            rr = 24 + 4 * lv
+            d.ellipse(ring(rr), outline=a + (int(70 + 130 * lv),), width=2)
+
+        img.paste(ov, (cx - R, cy - R), ov)
+
+    def _draw_bars(self, img, state, tqb, level):
+        n, bw, gap = 10, 6, 6
+        base_y = 288
+        max_h = 26
+        total = n * bw + (n - 1) * gap
+        x0 = COL_CX - total // 2
+        d = ImageDraw.Draw(img)
+        a = ACCENT.get(state, ACCENT["idle"])
+        if state in ("speaking", "listening") and level > 4:
+            amp = max(0, min(255, level)) / 255.0
+            for i in range(n):
+                jitter = abs(math.sin(i * 1.7 + tqb * 13.0 + i * 0.4))
+                env = 0.35 + 0.65 * jitter
+                h = int(max(3, amp * max_h * env))
+                d.rounded_rectangle([x0 + i * (bw + gap), base_y - h,
+                                     x0 + i * (bw + gap) + bw, base_y],
+                                    radius=1, fill=a)
+        else:
+            dim = (46, 60, 80)
+            for i in range(n):
+                d.rounded_rectangle([x0 + i * (bw + gap), base_y - 3,
+                                     x0 + i * (bw + gap) + bw, base_y],
+                                    radius=1, fill=dim)
+
     def render(self, state="idle", level=0, text="", t=0.0):
         """Build one 480x320 frame.
 
         state : idle | listening | thinking | speaking
-        level : 0..255 audio amplitude, drives the mouth while speaking
+        level : 0..255 audio amplitude (waveform/VU)
         text  : subtitle text
         t     : seconds since character mode started (drives animation)
         """
@@ -209,62 +205,49 @@ class CharacterRenderer:
         level = max(0, min(255, int(level)))
         text = (text or "").strip()
 
-        blink = (t % 3.4) > 3.28
-        if state == "speaking":
-            mouth = min(5, max(0, level // 45 + 1)) if level > 8 else 0
-        elif state == "listening":
-            mouth = 1 if level > 40 else 0
-            blink = False
-        elif state == "thinking":
-            mouth = 1
-            blink = False
-        else:
-            mouth = 0
-
-        pulse = 0 if state == "idle" else int((t * 6) % 6)
-        if state == "idle":
-            pulse = int((t * 1.5) % 6)
-
-        fkey = (state, blink, mouth, pulse, text, round(t, 2) if state == "thinking" else 0)
-        # thinking dots change 4x/s; quantise the clock so the cache hits
-        if state == "thinking":
-            fkey = (state, blink, mouth, pulse, text, int(t * 4) % 4)
-        cached = self._frame_cache.get(fkey)
+        gstep = GLOW_STEP[state]
+        qg = int(t / gstep)
+        qb = int(t / BAR_STEP)
+        lq = (level // 24) * 24 if state in ("speaking", "listening") else 0
+        key = (state, lq, text, qg, qb)
+        cached = self._frame_cache.get(key)
         if cached is not None:
             return cached
 
         img = self._bg.copy()
-        sprite = self._sprite(state, blink, mouth, pulse)
-        img.paste(sprite, (SPRITE_X, SPRITE_Y), sprite)
+        img.paste(self._sprite, (MASCOT_X, MASCOT_Y), self._sprite)
+        self._draw_glow(img, state, qg * gstep, lq)
 
         d = ImageDraw.Draw(img)
-        accent = ACCENT[state]
+        accent = ACCENT.get(state, ACCENT["idle"])
 
-        # status label, top-left, with animated dots for thinking
-        label = LABEL_CS.get(state, "")
+        # column divider
+        d.line([(COL_X0 - 4, 14), (COL_X0 - 4, 300)], fill=(30, 44, 62), width=1)
+
+        # status label
+        label = "● " + LABEL_CS.get(state, "")
         if state == "thinking":
-            label += "." * (int(t * 4) % 4)
-        d.text((14, 12), label, fill=accent, font=self._font_label, anchor="la")
+            label += "." * (qb % 4)
+        d.text((COL_X0 + 4, 14), label, fill=accent, font=self._font_label, anchor="la")
 
-        # subtle divider under the sprite
-        d.line([(24, 158), (self.width - 24, 158)], fill=(34, 48, 66), width=1)
-
-        # subtitle
+        # subtitle, vertically centred in the column
         if text:
-            lines = self._wrap(text, self._font_text, self.width - 44, max_lines=4)
-            line_h = 28
-            total = line_h * len(lines)
-            y0 = 168 + max(0, (HEIGHT - 168 - 22 - total) // 2)
+            lines = self._wrap(text, self._font_text, COL_X1 - COL_X0 - 8, max_lines=7)
+            line_h = 25
+            total_h = line_h * len(lines)
+            y0 = 46 + max(0, (182 - total_h) // 2)
             for i, line in enumerate(lines):
-                d.text((self.width // 2, y0 + i * line_h + line_h // 2), line,
+                d.text((COL_CX, y0 + i * line_h + line_h // 2), line,
                        fill=(236, 242, 250), font=self._font_text, anchor="mm")
 
-        d.text((self.width // 2, self.height - 12), "klávesa = zpět na přehled",
+        self._draw_bars(img, state, qb * BAR_STEP, lq)
+
+        d.text((COL_CX, 307), "SUPER+SHIFT+V = přehled",
                fill=(70, 88, 110), font=self._font_hint, anchor="mm")
 
-        if len(self._frame_cache) > 64:
+        if len(self._frame_cache) > 6:
             self._frame_cache.clear()
-        self._frame_cache[fkey] = img
+        self._frame_cache[key] = img
         return img
 
 
@@ -277,11 +260,10 @@ if __name__ == "__main__":
     r = CharacterRenderer()
     samples = [
         ("idle", 0, "", 0.5),
-        ("idle", 0, "", 3.3),
         ("listening", 120, "", 0.6),
         ("thinking", 0, "", 1.1),
-        ("speaking", 190, "Ahoj, jsem tvoje malá postavička na displeji.", 0.4),
-        ("speaking", 60, "Jak ti můžu pomoct?", 0.9),
+        ("speaking", 190, "Ahoj, jsem Nous Hermes a bydlím v displeji.", 0.4),
+        ("speaking", 60, "Jak ti můžu pomoct?", 1.0),
     ]
     for i, (st, lv, tx, t) in enumerate(samples):
         p = os.path.join(out, f"char_{i}_{st}.png")
