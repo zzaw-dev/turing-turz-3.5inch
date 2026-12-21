@@ -301,7 +301,7 @@ class CharacterRenderer:
 
         self._draw_bars(img, state, qb * BAR_STEP, lq)
 
-        d.text((COL_CX, 307), "SUPER+SHIFT+V = přehled",
+        d.text((COL_CX, 307), "SUPER+SHIFT+V = mluvit",
                fill=(70, 88, 110), font=self._font_hint, anchor="mm")
 
         if len(self._frame_cache) > 6:

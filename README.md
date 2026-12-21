@@ -267,7 +267,8 @@ loop re-renders the dashboard as usual.
 Keyboard shortcut (Hyprland, `~/.config/hypr/bindings.lua`):
 
 ```lua
-o.bind("SUPER + SHIFT + V", "TURZX postavička", "turzx-char toggle")
+-- toggle the character visually, or bind a voice companion instead
+-- o.bind("SUPER + SHIFT + V", "TURZX postavička", "turzx-char toggle")
 ```
 
 ---
